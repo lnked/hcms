@@ -1,6 +1,19 @@
 {
   "releases": [
     {
+      "version": "0.62.24",
+      "date": "2026-09-27",
+      "channel": "stable",
+      "title": "Ban user: optional purge of entry comments",
+      "changes": [
+        {
+          "type": "added",
+          "area": "admin",
+          "text": "Disable user dialog: ban only, or ban + delete all entry comments (PATCH deleteComments)"
+        }
+      ]
+    },
+    {
       "version": "0.62.23",
       "date": "2026-09-25",
       "channel": "stable",

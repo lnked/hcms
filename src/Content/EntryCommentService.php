@@ -81,6 +81,18 @@ final class EntryCommentService
         $this->db->execute('DELETE FROM cms_entry_comments WHERE id = :id', ['id' => $commentId]);
     }
 
+    public function deleteByUserId(int $userId): int
+    {
+        if ($userId < 1) {
+            return 0;
+        }
+
+        return $this->db->execute(
+            'DELETE FROM cms_entry_comments WHERE user_id = :user_id',
+            ['user_id' => $userId],
+        );
+    }
+
     /**
      * @return array<string, mixed>
      */

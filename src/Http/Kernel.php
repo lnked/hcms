@@ -522,8 +522,9 @@ final class Kernel
         $usersRepo = $this->db !== null ? new UsersRepository($this->db) : null;
         $sectionGrants = $this->db !== null ? new UserSectionGrantRepository($this->db) : null;
         $resourceGrants = $this->db !== null ? new UserResourceGrantRepository($this->db) : null;
+        $entryComments = $this->db !== null ? new EntryCommentService($this->db) : null;
         $usersService = $usersRepo !== null
-            ? new UsersService($usersRepo, $this->tokens, $sectionGrants, $resourceGrants)
+            ? new UsersService($usersRepo, $this->tokens, $sectionGrants, $resourceGrants, $entryComments)
             : null;
         if ($this->db !== null && $sectionGrants !== null && $resourceGrants !== null) {
             $this->userAcl = new UserAclGuard($this->db, $sectionGrants, $resourceGrants);
@@ -695,7 +696,7 @@ final class Kernel
                 $entryRevisions,
                 new PreviewTokenService($this->config->appSecret),
                 new ResourceRepository($this->db),
-                new EntryCommentService($this->db),
+                $entryComments ?? new EntryCommentService($this->db),
             );
 
             $migrations = new MigrationController(
@@ -741,7 +742,13 @@ final class Kernel
             $inboundEndpointsApi = new InboundEndpointsController($inboundEndpointService, $audit);
 
             $users = new UsersController(
-                $usersService ?? new UsersService(new UsersRepository($this->db), $this->tokens),
+                $usersService ?? new UsersService(
+                    new UsersRepository($this->db),
+                    $this->tokens,
+                    null,
+                    null,
+                    $entryComments ?? new EntryCommentService($this->db),
+                ),
                 $audit,
             );
 

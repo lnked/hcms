@@ -62,6 +62,7 @@ export function UsersPage() {
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({})
   const [aclUser, setAclUser] = useState<AdminUser | null>(null)
   const [passwordUser, setPasswordUser] = useState<AdminUser | null>(null)
+  const [banUser, setBanUser] = useState<AdminUser | null>(null)
 
   const users = useQuery({
     queryKey: ['admin-users'],
@@ -93,14 +94,21 @@ export function UsersPage() {
   })
 
   const toggleStatus = useMutation({
-    mutationFn: (user: AdminUser) =>
+    mutationFn: ({ user, deleteComments }: { user: AdminUser; deleteComments?: boolean }) =>
       api<AdminUser>(`/admin/api/users/${user.id}`, {
         method: 'PATCH',
         body: JSON.stringify({
           status: user.status === 'active' ? 'disabled' : 'active',
+          ...(deleteComments ? { deleteComments: true } : {}),
         }),
       }),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['admin-users'] }),
+    onSuccess: (_data, vars) => {
+      setBanUser(null)
+      void queryClient.invalidateQueries({ queryKey: ['admin-users'] })
+      if (vars.deleteComments) {
+        void queryClient.invalidateQueries({ queryKey: ['entry-comments'] })
+      }
+    },
   })
 
   const remove = useMutation({
@@ -244,7 +252,13 @@ export function UsersPage() {
                             title={
                               user.status === 'active' ? t('users.disable') : t('users.enable')
                             }
-                            onClick={() => toggleStatus.mutate(user)}
+                            onClick={() => {
+                              if (user.status === 'active') {
+                                setBanUser(user)
+                              } else {
+                                toggleStatus.mutate({ user })
+                              }
+                            }}
                           >
                             {user.status === 'active' ? (
                               <Ban className={clsx(styles.icon)} />
@@ -354,6 +368,41 @@ export function UsersPage() {
               {create.isPending ? t('common.saving') : t('users.create')}
             </Button>
           </Form>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog
+        open={banUser !== null}
+        onOpenChange={(next) => {
+          if (!next) setBanUser(null)
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t('users.banTitle', { name: banUser?.name ?? '' })}</DialogTitle>
+            <DialogDescription>{t('users.banHint')}</DialogDescription>
+          </DialogHeader>
+          <div className={clsx(styles.banActions)}>
+            <Button
+              className={clsx(styles.fullWidth)}
+              disabled={toggleStatus.isPending || banUser === null}
+              onClick={() => {
+                if (banUser) toggleStatus.mutate({ user: banUser })
+              }}
+            >
+              {t('users.banOnly')}
+            </Button>
+            <Button
+              className={clsx(styles.fullWidth)}
+              variant="destructive"
+              disabled={toggleStatus.isPending || banUser === null}
+              onClick={() => {
+                if (banUser) toggleStatus.mutate({ user: banUser, deleteComments: true })
+              }}
+            >
+              {t('users.banAndDeleteMessages')}
+            </Button>
+          </div>
         </DialogContent>
       </Dialog>
 

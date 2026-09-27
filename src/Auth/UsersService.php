@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Cms\Auth;
 
+use Cms\Content\EntryCommentService;
 use Cms\Core\Exception\ValidationFailedException;
 use InvalidArgumentException;
 use RuntimeException;
@@ -15,6 +16,7 @@ final class UsersService
         private readonly ?TokenService $tokens = null,
         private readonly ?UserSectionGrantRepository $sectionGrants = null,
         private readonly ?UserResourceGrantRepository $resourceGrants = null,
+        private readonly ?EntryCommentService $comments = null,
     ) {
     }
 
@@ -108,6 +110,9 @@ final class UsersService
             && ($existing['status'] ?? '') !== 'disabled';
         if ($becameDisabled && $this->tokens !== null) {
             $this->tokens->revokeAllForUser($id);
+        }
+        if ($becameDisabled && !empty($validated['deleteComments']) && $this->comments !== null) {
+            $this->comments->deleteByUserId($id);
         }
 
         return $updated;
@@ -302,7 +307,7 @@ final class UsersService
 
     /**
      * @param array<string, mixed> $payload
-     * @return array{name?: string, email?: string, password?: string, status?: string, role?: string}
+     * @return array{name?: string, email?: string, password?: string, status?: string, role?: string, deleteComments?: bool}
      */
     public static function validateUpdate(array $payload): array
     {
@@ -345,6 +350,10 @@ final class UsersService
 
         if ($out === []) {
             throw new InvalidArgumentException('No fields to update');
+        }
+
+        if (!empty($payload['deleteComments'])) {
+            $out['deleteComments'] = true;
         }
 
         return $out;

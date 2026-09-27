@@ -33,8 +33,23 @@ final class UsersServiceTest extends TestCase
         $partial = UsersService::validateUpdate(['status' => 'disabled']);
         $this->assertSame(['status' => 'disabled'], $partial);
 
+        $withComments = UsersService::validateUpdate([
+            'status' => 'disabled',
+            'deleteComments' => true,
+        ]);
+        $this->assertSame(['status' => 'disabled', 'deleteComments' => true], $withComments);
+
         $this->expectException(ValidationFailedException::class);
         UsersService::validateUpdate(['status' => 'banned']);
+    }
+
+    public function testValidateUpdateIgnoresFalsyDeleteComments(): void
+    {
+        $partial = UsersService::validateUpdate([
+            'status' => 'disabled',
+            'deleteComments' => false,
+        ]);
+        $this->assertSame(['status' => 'disabled'], $partial);
     }
 
     public function testValidateCreateRejectsShortPassword(): void
