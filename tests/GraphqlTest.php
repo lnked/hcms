@@ -117,6 +117,53 @@ final class GraphqlTest extends TestCase
         $this->assertContains('title', $names);
     }
 
+    public function testRelationDepthIsLocalToEachQueryPath(): void
+    {
+        $db = self::seedResourceDb(withTable: true);
+        $db->execRaw(<<<'SQL'
+            INSERT INTO cms_fields (id, content_type_id, name, type, sort_order, spec_json) VALUES
+                (2, 1, 'parent_id', 'relation', 1, '{"config":{"cardinality":"manyToOne","relatedSlug":"posts"}}'),
+                (3, 1, 'links', 'relation', 2, '{"config":{"cardinality":"manyToMany","relatedSlug":"posts"}}');
+            ALTER TABLE res_posts ADD COLUMN parent_id INTEGER DEFAULT 1;
+            CREATE TABLE res_posts_links (left_id INTEGER, right_id INTEGER);
+            INSERT INTO res_posts_links VALUES (1, 1);
+            SQL);
+
+        $result = GraphQL::executeQuery(
+            self::schemaFactory($db)->schema(),
+            <<<'GRAPHQL'
+                {
+                    item: post(id: 1) {
+                        data: parent { parent { parent { ...boundary } } }
+                        sibling: parent { id }
+                    }
+                    list: posts {
+                        rows: data {
+                            first: links_entry { parent { third: links_entry { ...boundary } } }
+                        }
+                    }
+                }
+                fragment boundary on Posts {
+                    id
+                    parent_id
+                    links
+                    parent { id }
+                    links_entry { id }
+                }
+                GRAPHQL,
+            contextValue: [],
+        )->toArray();
+
+        $boundary = ['id' => 1, 'parent_id' => 1, 'links' => [1], 'parent' => null, 'links_entry' => []];
+        $this->assertSame(['data' => [
+            'item' => [
+                'data' => ['parent' => ['parent' => $boundary]],
+                'sibling' => ['id' => 1],
+            ],
+            'list' => ['rows' => [['first' => [['parent' => ['third' => [$boundary]]]]]]],
+        ]], $result);
+    }
+
     public function testPublicReadListViaGraphql(): void
     {
         $db = self::seedResourceDb(withTable: true);

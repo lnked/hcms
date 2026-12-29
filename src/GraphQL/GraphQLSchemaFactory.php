@@ -16,6 +16,7 @@ use GraphQL\Error\Error;
 use GraphQL\Type\Definition\InputObjectType;
 use GraphQL\Type\Definition\InputType;
 use GraphQL\Type\Definition\ObjectType;
+use GraphQL\Type\Definition\ResolveInfo;
 use GraphQL\Type\Definition\Type;
 use GraphQL\Type\Schema;
 use RuntimeException;
@@ -398,6 +399,19 @@ final class GraphQLSchemaFactory
         return $fields;
     }
 
+    private static function relationDepth(ResolveInfo $info): int
+    {
+        $path = $info->unaliasedPath;
+        $rootField = (string) $path[0];
+        $root = $info->schema->getOperationType($info->operation->operation);
+        $result = Type::getNamedType($root?->getField($rootField)->getType());
+
+        // Skip the root and, only for connections, the data wrapper. List indices are not relations.
+        $prefixLength = $result?->name() === TypeNames::connection($rootField) ? 2 : 1;
+
+        return \count(array_filter($path, 'is_string')) - $prefixLength;
+    }
+
     /**
      * @return array<string, mixed>
      */
@@ -407,10 +421,14 @@ final class GraphQLSchemaFactory
 
         return [
             'type' => $relatedType,
-            'resolve' => function (array $entry, array $args, array $context) use ($relatedKey, $fkField): ?array {
+            'resolve' => function (
+                array $entry,
+                array $args,
+                array $context,
+                ResolveInfo $info
+            ) use ($relatedKey, $fkField): ?array {
                 unset($args);
-                $depth = (int) ($context['relationDepth'] ?? 0);
-                if ($depth >= self::MAX_RELATION_DEPTH) {
+                if (self::relationDepth($info) > self::MAX_RELATION_DEPTH) {
                     return null;
                 }
                 $fk = $entry[$fkField] ?? null;
@@ -418,15 +436,12 @@ final class GraphQLSchemaFactory
                     return null;
                 }
                 $this->authorize($relatedKey, 'read', $context);
-                $context['relationDepth'] = $depth + 1;
                 try {
                     return $this->query->find($relatedKey, (int) $fk, ['public' => true]);
                 } catch (NotFoundException) {
                     return null;
                 } catch (Throwable) {
                     return null;
-                } finally {
-                    $context['relationDepth'] = $depth;
                 }
             },
         ];
@@ -441,10 +456,14 @@ final class GraphQLSchemaFactory
 
         return [
             'type' => Type::listOf(Type::nonNull($relatedType)),
-            'resolve' => function (array $entry, array $args, array $context) use ($relatedKey, $fkField): array {
+            'resolve' => function (
+                array $entry,
+                array $args,
+                array $context,
+                ResolveInfo $info
+            ) use ($relatedKey, $fkField): array {
                 unset($args);
-                $depth = (int) ($context['relationDepth'] ?? 0);
-                if ($depth >= self::MAX_RELATION_DEPTH) {
+                if (self::relationDepth($info) > self::MAX_RELATION_DEPTH) {
                     return [];
                 }
                 $ids = $entry[$fkField] ?? [];
