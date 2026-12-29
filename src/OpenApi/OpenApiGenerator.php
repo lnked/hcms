@@ -661,13 +661,15 @@ final class OpenApiGenerator
                 'name' => 'page',
                 'in' => 'query',
                 'schema' => ['type' => 'integer', 'default' => 1, 'minimum' => 1],
-                'description' => 'The server treats values below 1 as 1.',
+                'description' => 'With pagination enabled, values below 1 become 1.'
+                    . ' With pagination disabled, the server ignores page and uses 1.',
             ],
             [
                 'name' => 'limit',
                 'in' => 'query',
                 'schema' => ['type' => 'integer', 'default' => 20, 'minimum' => 1, 'maximum' => 100],
-                'description' => 'The server treats values below 1 as 1 and values above 100 as 100.',
+                'description' => 'With pagination enabled, values below 1 become 1 and values above 100 become 100.'
+                    . ' With pagination disabled, the server ignores limit and uses 100.',
             ],
             ['name' => 'sort', 'in' => 'query', 'schema' => ['type' => 'string'], 'description' => 'Field or -field'],
             ['name' => 'search', 'in' => 'query', 'schema' => ['type' => 'string'], 'description' => 'Tokenized word search; ranked by match count'],

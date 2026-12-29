@@ -55,9 +55,15 @@ final class OpenApiGeneratorTest extends TestCase
             ['type' => 'integer', 'default' => 20, 'minimum' => 1, 'maximum' => 100],
             $byName['limit']['schema'],
         );
-        $this->assertStringContainsString('below 1', $byName['page']['description']);
-        $this->assertStringContainsString('below 1', $byName['limit']['description']);
-        $this->assertStringContainsString('above 100', $byName['limit']['description']);
+        foreach (['page' => 1, 'limit' => 100] as $name => $fixedValue) {
+            $description = $byName[$name]['description'];
+            $this->assertStringContainsString('With pagination enabled, values below 1 become 1', $description);
+            $this->assertStringContainsString(
+                "With pagination disabled, the server ignores {$name} and uses {$fixedValue}.",
+                $description,
+            );
+        }
+        $this->assertStringContainsString('above 100 become 100', $byName['limit']['description']);
         foreach (['sort', 'search', 'filter[title]'] as $name) {
             $this->assertSame(['type' => 'string'], $byName[$name]['schema']);
         }
