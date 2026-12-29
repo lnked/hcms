@@ -13,7 +13,6 @@ use Cms\Core\MetadataCache;
 use Cms\Fields\FieldRepository;
 use Cms\Resources\ResourceRepository;
 use Cms\Resources\ResourceService;
-use GraphQL\Deferred;
 use GraphQL\Error\Error;
 use GraphQL\Executor\Promise\Adapter\SyncPromise;
 use GraphQL\Type\Definition\InputObjectType;
@@ -416,16 +415,44 @@ final class GraphQLSchemaFactory
     }
 
     /**
-     * @param list<int> $ids
+     * @param int|list<int> $target
      * @param array<string, mixed> $context
+     * @return array<mixed>|SyncPromise|null
      */
-    private function related(string $key, array $ids, array $context): Deferred
+    private function related(string $key, int|array $target, array $context, ResolveInfo $info): array|SyncPromise|null
     {
-        $loader = $context['relations'] ?? new RelationLoader();
-
-        return $loader->load($this->query, $key, $ids, function () use ($key, $context): void {
+        $ids = \is_int($target) ? [$target] : $target;
+        $authorize = function () use ($key, $context): void {
             $this->authorize($key, 'read', $context);
-        });
+        };
+        $project = static function (EntryBatch $batch) use ($target): ?array {
+            if (\is_int($target)) {
+                return $batch->get($target);
+            }
+            $out = [];
+            foreach ($target as $id) {
+                $entry = $batch->get($id);
+                if ($entry !== null) {
+                    $out[] = $entry;
+                }
+            }
+
+            return $out;
+        };
+        $loader = $context['relations'] ?? null;
+        if ($loader instanceof RelationLoader) {
+            $result = $loader->load($this->query, $key, $ids, $info, $authorize)->then($project);
+
+            return \is_int($target) ? $result->then(null, static fn (): null => null) : $result;
+        }
+
+        // Direct schema users without an execution-scoped loader have no queue cleanup.
+        $authorize();
+        try {
+            return $project(RelationLoader::read($this->query, $key, $ids));
+        } catch (Throwable $error) {
+            return \is_int($target) ? null : throw $error;
+        }
     }
 
     /**
@@ -442,7 +469,7 @@ final class GraphQLSchemaFactory
                 array $args,
                 array $context,
                 ResolveInfo $info
-            ) use ($relatedKey, $fkField): ?SyncPromise {
+            ) use ($relatedKey, $fkField): array|SyncPromise|null {
                 unset($args);
                 if (self::relationDepth($info) > self::MAX_RELATION_DEPTH) {
                     return null;
@@ -451,18 +478,8 @@ final class GraphQLSchemaFactory
                 if ($fk === null || $fk === '') {
                     return null;
                 }
-                $id = (int) $fk;
 
-                return $this->related($relatedKey, [$id], $context)->then(
-                    static function (EntryBatch $batch) use ($id): ?array {
-                        try {
-                            return $batch->get($id);
-                        } catch (Throwable) {
-                            return null;
-                        }
-                    },
-                    static fn (Throwable $error): null => $error instanceof Error ? throw $error : null,
-                );
+                return $this->related($relatedKey, (int) $fk, $context, $info);
             },
         ];
     }
@@ -481,7 +498,7 @@ final class GraphQLSchemaFactory
                 array $args,
                 array $context,
                 ResolveInfo $info
-            ) use ($relatedKey, $fkField): array|SyncPromise {
+            ) use ($relatedKey, $fkField): array|SyncPromise|null {
                 unset($args);
                 if (self::relationDepth($info) > self::MAX_RELATION_DEPTH) {
                     return [];
@@ -492,17 +509,7 @@ final class GraphQLSchemaFactory
                 }
                 $ids = array_values(array_map('intval', $ids));
 
-                return $this->related($relatedKey, $ids, $context)->then(static function (EntryBatch $batch) use ($ids): array {
-                    $out = [];
-                    foreach ($ids as $id) {
-                        $entry = $batch->get($id);
-                        if ($entry !== null) {
-                            $out[] = $entry;
-                        }
-                    }
-
-                    return $out;
-                });
+                return $this->related($relatedKey, $ids, $context, $info);
             },
         ];
     }

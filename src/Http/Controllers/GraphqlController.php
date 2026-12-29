@@ -12,6 +12,7 @@ use Cms\GraphQL\RelationLoader;
 use Cms\Http\Request;
 use Cms\Http\Response;
 use GraphQL\Error\DebugFlag;
+use GraphQL\Executor\Promise\Adapter\SyncPromiseQueue;
 use GraphQL\GraphQL;
 use RuntimeException;
 use Throwable;
@@ -92,20 +93,30 @@ HTML;
                 $operationName = null;
             }
 
+            $relations = new RelationLoader();
             $context = [
                 'auth' => $auth,
-                'relations' => new RelationLoader(),
+                'relations' => $relations,
                 'request' => $request,
             ];
 
-            $result = GraphQL::executeQuery(
-                $this->schemaFactory->schema(),
-                $query,
-                null,
-                $context,
-                $variableValues,
-                $operationName,
-            );
+            $queueWasEmpty = SyncPromiseQueue::isEmpty();
+            try {
+                $result = GraphQL::executeQuery(
+                    $this->schemaFactory->schema(),
+                    $query,
+                    null,
+                    $context,
+                    $variableValues,
+                    $operationName,
+                );
+            } finally {
+                // An aborted execution can leave unread relations on webonyx's shared queue.
+                $relations->cancelPending();
+                if ($queueWasEmpty && !SyncPromiseQueue::isEmpty()) {
+                    SyncPromiseQueue::run();
+                }
+            }
 
             $output = $result->toArray(DebugFlag::NONE);
 

@@ -18,6 +18,7 @@ use Cms\GraphQL\RelationLoader;
 use Cms\Http\Controllers\GraphqlController;
 use Cms\Http\Request;
 use Cms\Resources\ResourceRepository;
+use GraphQL\Executor\Promise\Adapter\SyncPromiseQueue;
 use GraphQL\GraphQL;
 use GraphQL\Language\Parser;
 use GraphQL\Type\Definition\ObjectType;
@@ -251,6 +252,97 @@ final class GraphqlTest extends TestCase
         $query = new QueryEngine($db, new ResourceRepository($db), new FieldRepository($db));
         $this->expectException(\PDOException::class);
         $query->find('authors', 1, ['public' => true]);
+    }
+
+    public function testRootFailurePreservesSynchronousRelationDenials(): void
+    {
+        $db = self::relationDb();
+        $db->execRaw("UPDATE cms_resources SET settings_json = '{}' WHERE id = 2");
+        (new GraphqlSettings(new Settings($db)))->setEnabled(true);
+        $log = self::traceReads($db);
+        $response = self::controller($db)->execute(self::abortingRequest(), null);
+        $result = json_decode($response->body, true, flags: JSON_THROW_ON_ERROR);
+
+        $this->assertSame(401, $response->status);
+        $this->assertSame([
+            ['post', 'author'],
+            ['post', 'links_entry'],
+            ['posts'],
+        ], array_column($result['errors'], 'path'));
+        $this->assertSame(1, $log->authorLookups);
+        $this->assertSame([], $log->batchSizes);
+    }
+
+    public function testAbortedReadCannotRunDuringNextRequest(): void
+    {
+        $db = self::relationDb();
+        (new GraphqlSettings(new Settings($db)))->setEnabled(true);
+        $log = self::traceReads($db);
+        $response = self::controller($db)->execute(self::abortingRequest(), null);
+        $result = json_decode($response->body, true, flags: JSON_THROW_ON_ERROR);
+        $this->assertSame([['posts']], array_column($result['errors'], 'path'));
+
+        $next = self::relationDb();
+        (new GraphqlSettings(new Settings($next)))->setEnabled(true);
+        $body = '{"query":"{ post(id: 1) { author { name } } }"}';
+        $response = self::controller($next)->execute(
+            new Request('POST', '/api/graphql', [], [], null, $body, '127.0.0.1', 'test'),
+            null,
+        );
+        $result = json_decode($response->body, true, flags: JSON_THROW_ON_ERROR);
+        $this->assertSame('Ben', $result['data']['post']['author']['name']);
+        $this->assertSame([], $log->batchSizes);
+        $this->assertSame(1, $log->authorLookups);
+    }
+
+    public function testRepeatedAbortsReleaseOnlyTheirOwnPendingReads(): void
+    {
+        $db = self::relationDb();
+        (new GraphqlSettings(new Settings($db)))->setEnabled(true);
+        $log = self::traceReads($db);
+        $controller = self::controller($db);
+        $this->assertTrue(SyncPromiseQueue::isEmpty());
+        for ($i = 0; $i < 3; ++$i) {
+            $controller->execute(self::abortingRequest(), null);
+            $this->assertTrue(SyncPromiseQueue::isEmpty());
+        }
+
+        $ran = false;
+        SyncPromiseQueue::enqueue(static function () use (&$ran): void {
+            $ran = true;
+        });
+        try {
+            $controller->execute(self::abortingRequest(), null);
+            $this->assertFalse($ran);
+        } finally {
+            SyncPromiseQueue::run();
+        }
+        $this->assertTrue($ran);
+        $this->assertSame([], $log->batchSizes);
+    }
+
+    public function testDirectExecutionWithoutLoaderLeavesNoDeferredReadsOnAbort(): void
+    {
+        $db = self::relationDb();
+        $log = self::traceReads($db);
+        $result = GraphQL::executeQuery(
+            self::schemaFactory($db)->schema(),
+            '{ post(id: 1) { author { name } } posts(sort: "invalidfield") { data { id } } }',
+            contextValue: [],
+        )->toArray();
+
+        $this->assertSame([['posts']], array_column($result['errors'], 'path'));
+        $this->assertSame([1], $log->batchSizes);
+        $this->assertTrue(SyncPromiseQueue::isEmpty());
+    }
+
+    private static function abortingRequest(): Request
+    {
+        $body = json_encode([
+            'query' => '{ post(id: 1) { author { name } links_entry { id } } posts(sort: "invalidfield") { data { id } } }',
+        ], JSON_THROW_ON_ERROR);
+
+        return new Request('POST', '/api/graphql', [], [], null, $body, '127.0.0.1', 'test');
     }
 
     #[TestWith([401, 'Unauthorized'])]
