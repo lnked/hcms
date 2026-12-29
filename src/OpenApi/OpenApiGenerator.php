@@ -652,20 +652,25 @@ final class OpenApiGenerator
 
     /**
      * @param list<array<string, mixed>> $fieldRows
-     * @param array<string, mixed> $public
-     * @return array<string, mixed>
+     * @return list<array<string, mixed>>
      */
-    private function collectionPath(
-        string $slug,
-        string $tag,
-        string $schemaName,
-        string $inputName,
-        array $public,
-        array $fieldRows,
-    ): array {
+    private function listParameters(array $fieldRows): array
+    {
         $parameters = [
-            ['name' => 'page', 'in' => 'query', 'schema' => ['type' => 'integer', 'default' => 1]],
-            ['name' => 'limit', 'in' => 'query', 'schema' => ['type' => 'integer', 'default' => 20, 'maximum' => 100]],
+            [
+                'name' => 'page',
+                'in' => 'query',
+                'schema' => ['type' => 'integer', 'default' => 1, 'minimum' => 1],
+                'description' => 'With pagination enabled, values below 1 become 1.'
+                    . ' With pagination disabled, the server ignores page and uses 1.',
+            ],
+            [
+                'name' => 'limit',
+                'in' => 'query',
+                'schema' => ['type' => 'integer', 'default' => 20, 'minimum' => 1, 'maximum' => 100],
+                'description' => 'With pagination enabled, values below 1 become 1 and values above 100 become 100.'
+                    . ' With pagination disabled, the server ignores limit and uses 100.',
+            ],
             ['name' => 'sort', 'in' => 'query', 'schema' => ['type' => 'string'], 'description' => 'Field or -field'],
             ['name' => 'search', 'in' => 'query', 'schema' => ['type' => 'string'], 'description' => 'Tokenized word search; ranked by match count'],
         ];
@@ -681,12 +686,28 @@ final class OpenApiGenerator
             }
         }
 
+        return $parameters;
+    }
+
+    /**
+     * @param list<array<string, mixed>> $fieldRows
+     * @param array<string, mixed> $public
+     * @return array<string, mixed>
+     */
+    private function collectionPath(
+        string $slug,
+        string $tag,
+        string $schemaName,
+        string $inputName,
+        array $public,
+        array $fieldRows,
+    ): array {
         $path = [
             'get' => [
                 'tags' => [$tag],
                 'summary' => 'List ' . $slug,
                 'operationId' => 'list_' . $slug,
-                'parameters' => $parameters,
+                'parameters' => $this->listParameters($fieldRows),
                 'responses' => [
                     '200' => [
                         'description' => 'OK',
@@ -971,24 +992,6 @@ final class OpenApiGenerator
         array $public,
         array $fieldRows,
     ): array {
-        $parameters = [
-            ['name' => 'page', 'in' => 'query', 'schema' => ['type' => 'integer', 'default' => 1]],
-            ['name' => 'limit', 'in' => 'query', 'schema' => ['type' => 'integer', 'default' => 20, 'maximum' => 100]],
-            ['name' => 'sort', 'in' => 'query', 'schema' => ['type' => 'string'], 'description' => 'Field or -field'],
-            ['name' => 'search', 'in' => 'query', 'schema' => ['type' => 'string'], 'description' => 'Tokenized word search; ranked by match count'],
-        ];
-        foreach ($fieldRows as $field) {
-            $spec = $this->spec($field);
-            if ($spec['filterable'] ?? false) {
-                $name = (string) $field['name'];
-                $parameters[] = [
-                    'name' => 'filter[' . $name . ']',
-                    'in' => 'query',
-                    'schema' => ['type' => 'string'],
-                ];
-            }
-        }
-
         $operationSuffix = $slug . '_' . str_replace('-', '_', $apiSlug);
         $path = [];
         if (\in_array('GET', $methods, true)) {
@@ -996,7 +999,7 @@ final class OpenApiGenerator
                 'tags' => [$tag],
                 'summary' => $apiLabel . ' (list)',
                 'operationId' => 'list_' . $operationSuffix,
-                'parameters' => $parameters,
+                'parameters' => $this->listParameters($fieldRows),
                 'responses' => [
                     '200' => [
                         'description' => 'OK',
