@@ -22,13 +22,13 @@ final class RelationLoader
     public function load(QueryEngine $query, string $key, array $ids, Closure $authorize): Deferred
     {
         if (!isset($this->pending[$key])) {
-            $authorize();
             $this->pending[$key] = [
                 'ids' => [],
-                'result' => new Deferred(function () use ($query, $key): array {
+                'result' => new Deferred(function () use ($query, $key, $authorize): array {
                     // Later levels and serial mutation fields must see fresh data.
                     $ids = array_keys($this->pending[$key]['ids']);
                     unset($this->pending[$key]);
+                    $authorize();
                     try {
                         return $query->findMany($key, $ids, ['public' => true]);
                     } catch (NotFoundException) {

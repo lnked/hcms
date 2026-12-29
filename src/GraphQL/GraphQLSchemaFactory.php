@@ -22,6 +22,7 @@ use GraphQL\Type\Definition\ResolveInfo;
 use GraphQL\Type\Definition\Type;
 use GraphQL\Type\Schema;
 use RuntimeException;
+use Throwable;
 
 /**
  * Builds an executable GraphQL schema from published + apiEnabled resources.
@@ -453,7 +454,7 @@ final class GraphQLSchemaFactory
 
                 return $this->related($relatedKey, [$id], $context)->then(
                     static fn (array $rows): ?array => $rows[$id] ?? null,
-                    static fn (): null => null,
+                    static fn (Throwable $error): null => $error instanceof Error ? throw $error : null,
                 );
             },
         ];

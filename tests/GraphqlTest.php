@@ -6,6 +6,7 @@ namespace Cms\Tests;
 
 use Cms\Api\PublicApiAuthorizer;
 use Cms\Api\QueryEngine;
+use Cms\Auth\AuthContext;
 use Cms\Auth\TokenGrantRepository;
 use Cms\Core\Exception\NotFoundException;
 use Cms\Core\Settings;
@@ -22,6 +23,7 @@ use GraphQL\Language\Parser;
 use GraphQL\Type\Definition\ObjectType;
 use PDO;
 use PDOStatement;
+use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
 final class GraphqlTest extends TestCase
@@ -197,6 +199,39 @@ final class GraphqlTest extends TestCase
         $this->assertSame(2, $log->authorLookups, 'Authorize and resolve the target once each.');
     }
 
+    #[TestWith([401, 'Unauthorized'])]
+    #[TestWith([403, 'Forbidden'])]
+    public function testDeniedRelationsShareAuthorizationAndReportEachPath(int $status, string $message): void
+    {
+        $db = self::relationDb();
+        $db->execRaw("UPDATE cms_resources SET settings_json = '{}' WHERE id = 2");
+        (new GraphqlSettings(new Settings($db)))->setEnabled(true);
+        $log = self::traceReads($db);
+        $body = json_encode([
+            'query' => '{ posts(sort: "id") { data { author { id } links_entry { id } } } }',
+        ], JSON_THROW_ON_ERROR);
+        $response = self::controller($db)->execute(
+            new Request('POST', '/api/graphql', [], [], null, $body, '127.0.0.1', 'test'),
+            $status === 401 ? null : new AuthContext(['type' => 'api', 'id' => 1], null),
+        );
+        $result = json_decode($response->body, true, flags: JSON_THROW_ON_ERROR);
+        $this->assertSame($status, $response->status);
+        $paths = [];
+        foreach (range(0, 5) as $index) {
+            $paths[] = ['posts', 'data', $index, 'author'];
+            if ($index < 2) {
+                $paths[] = ['posts', 'data', $index, 'links_entry'];
+            }
+        }
+        $actualPaths = array_column($result['errors'], 'path');
+        sort($actualPaths);
+        $this->assertSame($paths, $actualPaths);
+        $this->assertSame(array_fill(0, 8, $message), array_column($result['errors'], 'message'));
+        $this->assertSame([], $log->batchSizes);
+        $this->assertSame(1, $log->authorLookups);
+        $this->assertSame($status === 401 ? 0 : 1, $log->grantLookups);
+    }
+
     public function testBatchAndSingleReadsEnforceOwnershipAndFieldProjection(): void
     {
         $db = self::relationDb();
@@ -274,6 +309,8 @@ final class GraphqlTest extends TestCase
         $this->assertInstanceOf(ObjectType::class, $mutation);
         $mutation->getField('updatePosts')->resolveFn = static function (mixed $root, array $args) use ($db): array {
             $db->execute('UPDATE res_posts SET title = ? WHERE id = 1', [$args['input']['title']]);
+            $settings = ['public' => ['read' => $args['input']['title'] !== 'Private']];
+            $db->execute('UPDATE cms_resources SET settings_json = ?', [json_encode($settings, JSON_THROW_ON_ERROR)]);
 
             return ['id' => 1, 'parent_id' => 1];
         };
@@ -281,16 +318,20 @@ final class GraphqlTest extends TestCase
             $schema,
             <<<'GRAPHQL'
                 mutation {
+                    denied: updatePosts(id: 1, input: {title: "Private"}) { parent { title } }
                     a: updatePosts(id: 1, input: {title: "First"}) { parent { title } }
                     b: updatePosts(id: 1, input: {title: "Second"}) { parent { title } }
                 }
                 GRAPHQL,
             contextValue: ['relations' => new RelationLoader()],
         )->toArray();
-        $this->assertSame(['data' => [
+        $this->assertSame(['Unauthorized'], array_column($result['errors'], 'message'));
+        $this->assertSame([['denied', 'parent']], array_column($result['errors'], 'path'));
+        $this->assertSame([
+            'denied' => ['parent' => null],
             'a' => ['parent' => ['title' => 'First']],
             'b' => ['parent' => ['title' => 'Second']],
-        ]], $result);
+        ], $result['data']);
     }
 
     private static function relationDb(): Connection
@@ -318,6 +359,7 @@ final class GraphqlTest extends TestCase
             /** @var list<int> */
             public array $batchSizes = [];
             public int $authorLookups = 0;
+            public int $grantLookups = 0;
         };
         $db->pdo()->setAttribute(PDO::ATTR_STATEMENT_CLASS, [GraphqlReadStatement::class, [$log]]);
 
@@ -470,6 +512,9 @@ final class GraphqlReadStatement extends PDOStatement
         }
         if (($params['key'] ?? null) === 'authors') {
             ++$this->log->authorLookups;
+        }
+        if (str_contains($this->queryString, 'FROM cms_token_grants')) {
+            ++$this->log->grantLookups;
         }
 
         return parent::execute($params);
