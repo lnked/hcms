@@ -12,7 +12,9 @@ use Cms\Core\MetadataCache;
 use Cms\Fields\FieldRepository;
 use Cms\Resources\ResourceRepository;
 use Cms\Resources\ResourceService;
+use GraphQL\Deferred;
 use GraphQL\Error\Error;
+use GraphQL\Executor\Promise\Adapter\SyncPromise;
 use GraphQL\Type\Definition\InputObjectType;
 use GraphQL\Type\Definition\InputType;
 use GraphQL\Type\Definition\ObjectType;
@@ -20,7 +22,6 @@ use GraphQL\Type\Definition\ResolveInfo;
 use GraphQL\Type\Definition\Type;
 use GraphQL\Type\Schema;
 use RuntimeException;
-use Throwable;
 
 /**
  * Builds an executable GraphQL schema from published + apiEnabled resources.
@@ -413,6 +414,19 @@ final class GraphQLSchemaFactory
     }
 
     /**
+     * @param list<int> $ids
+     * @param array<string, mixed> $context
+     */
+    private function related(string $key, array $ids, array $context): Deferred
+    {
+        $loader = $context['relations'] ?? new RelationLoader();
+
+        return $loader->load($this->query, $key, $ids, function () use ($key, $context): void {
+            $this->authorize($key, 'read', $context);
+        });
+    }
+
+    /**
      * @return array<string, mixed>
      */
     private function oneRelationResolver(string $relatedKey, string $fkField): array
@@ -426,7 +440,7 @@ final class GraphQLSchemaFactory
                 array $args,
                 array $context,
                 ResolveInfo $info
-            ) use ($relatedKey, $fkField): ?array {
+            ) use ($relatedKey, $fkField): ?SyncPromise {
                 unset($args);
                 if (self::relationDepth($info) > self::MAX_RELATION_DEPTH) {
                     return null;
@@ -435,14 +449,12 @@ final class GraphQLSchemaFactory
                 if ($fk === null || $fk === '') {
                     return null;
                 }
-                $this->authorize($relatedKey, 'read', $context);
-                try {
-                    return $this->query->find($relatedKey, (int) $fk, ['public' => true]);
-                } catch (NotFoundException) {
-                    return null;
-                } catch (Throwable) {
-                    return null;
-                }
+                $id = (int) $fk;
+
+                return $this->related($relatedKey, [$id], $context)->then(
+                    static fn (array $rows): ?array => $rows[$id] ?? null,
+                    static fn (): null => null,
+                );
             },
         ];
     }
@@ -461,7 +473,7 @@ final class GraphQLSchemaFactory
                 array $args,
                 array $context,
                 ResolveInfo $info
-            ) use ($relatedKey, $fkField): array {
+            ) use ($relatedKey, $fkField): array|SyncPromise {
                 unset($args);
                 if (self::relationDepth($info) > self::MAX_RELATION_DEPTH) {
                     return [];
@@ -470,17 +482,18 @@ final class GraphQLSchemaFactory
                 if (!\is_array($ids) || $ids === []) {
                     return [];
                 }
-                $this->authorize($relatedKey, 'read', $context);
-                $out = [];
-                foreach ($ids as $id) {
-                    try {
-                        $out[] = $this->query->find($relatedKey, (int) $id, ['public' => true]);
-                    } catch (NotFoundException) {
-                        continue;
-                    }
-                }
+                $ids = array_values(array_map('intval', $ids));
 
-                return $out;
+                return $this->related($relatedKey, $ids, $context)->then(static function (array $rows) use ($ids): array {
+                    $out = [];
+                    foreach ($ids as $id) {
+                        if (isset($rows[$id])) {
+                            $out[] = $rows[$id];
+                        }
+                    }
+
+                    return $out;
+                });
             },
         ];
     }

@@ -66,9 +66,16 @@ List response mirrors REST: `{ data, meta { total, page, limit } }`.
 ### Relations
 
 - Scalar FK stays on the field (`author_id: Int`)
-- Nested companion for manyToOne: `author` (strips `_id`) via `QueryEngine::find`
+- Nested companion for manyToOne: `author` (strips `_id`)
 - Max nested depth: **3** (then nested fields resolve to `null` / `[]`)
 - Custom resource APIs are REST-only (not in GraphQL v1)
+
+The HTTP controller creates a fresh `RelationLoader` for each operation. Sibling nested
+fields share one read authorization per target resource and load up to 500 distinct
+IDs per target query via `QueryEngine::findMany`. This limit applies to target rows.
+Join-table lookups and media expansion still run during entry serialization.
+Missing or invisible rows resolve to `null` for a single relation and are skipped in
+lists, preserving the order and duplicates of visible IDs. Serial mutations read afresh.
 
 ## Example
 
@@ -80,4 +87,4 @@ curl -s -X POST "$BASE/api/graphql" \
 
 ## Out of scope (v1)
 
-Subscriptions, DataLoader batching, custom resource APIs in the GraphQL schema, GraphQL client in `@hcms/sdk`, admin GraphQL.
+Subscriptions, custom resource APIs in the GraphQL schema, GraphQL client in `@hcms/sdk`, admin GraphQL.

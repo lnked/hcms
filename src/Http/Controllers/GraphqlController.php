@@ -8,6 +8,7 @@ use Cms\Auth\AuthContext;
 use Cms\Core\Settings;
 use Cms\GraphQL\GraphQLSchemaFactory;
 use Cms\GraphQL\GraphqlSettings;
+use Cms\GraphQL\RelationLoader;
 use Cms\Http\Request;
 use Cms\Http\Response;
 use GraphQL\Error\DebugFlag;
@@ -93,7 +94,7 @@ HTML;
 
             $context = [
                 'auth' => $auth,
-                'relationDepth' => 0,
+                'relations' => new RelationLoader(),
                 'request' => $request,
             ];
 

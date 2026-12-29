@@ -7,16 +7,21 @@ namespace Cms\Tests;
 use Cms\Api\PublicApiAuthorizer;
 use Cms\Api\QueryEngine;
 use Cms\Auth\TokenGrantRepository;
+use Cms\Core\Exception\NotFoundException;
 use Cms\Core\Settings;
 use Cms\Database\Connection;
 use Cms\Fields\FieldRepository;
 use Cms\GraphQL\GraphQLSchemaFactory;
 use Cms\GraphQL\GraphqlSettings;
+use Cms\GraphQL\RelationLoader;
 use Cms\Http\Controllers\GraphqlController;
 use Cms\Http\Request;
 use Cms\Resources\ResourceRepository;
 use GraphQL\GraphQL;
+use GraphQL\Language\Parser;
+use GraphQL\Type\Definition\ObjectType;
 use PDO;
+use PDOStatement;
 use PHPUnit\Framework\TestCase;
 
 final class GraphqlTest extends TestCase
@@ -164,6 +169,161 @@ final class GraphqlTest extends TestCase
         ]], $result);
     }
 
+    public function testRelationsShareTargetReadsAndPreservePublicResults(): void
+    {
+        $db = self::relationDb();
+        (new GraphqlSettings(new Settings($db)))->setEnabled(true);
+        $log = self::traceReads($db);
+        $body = json_encode([
+            'query' => '{ posts(sort: "id") { data { author { name } links_entry { name } } } }',
+        ], JSON_THROW_ON_ERROR);
+        $response = self::controller($db)->execute(
+            new Request('POST', '/api/graphql', [], [], null, $body, '127.0.0.1', 'test'),
+            null,
+        );
+        $result = json_decode($response->body, true, flags: JSON_THROW_ON_ERROR);
+
+        $a = ['name' => 'Ada'];
+        $b = ['name' => 'Ben'];
+        $this->assertSame(['data' => ['posts' => ['data' => [
+            ['author' => $b, 'links_entry' => [$a, $a, $b]],
+            ['author' => $a, 'links_entry' => [$b]],
+            ['author' => $b, 'links_entry' => []],
+            ['author' => null, 'links_entry' => []],
+            ['author' => null, 'links_entry' => []],
+            ['author' => null, 'links_entry' => []],
+        ]]]], $result);
+        $this->assertSame([5], $log->batchSizes);
+        $this->assertSame(2, $log->authorLookups, 'Authorize and resolve the target once each.');
+    }
+
+    public function testBatchAndSingleReadsEnforceOwnershipAndFieldProjection(): void
+    {
+        $db = self::relationDb();
+        $db->execRaw('ALTER TABLE res_authors ADD COLUMN created_by INTEGER DEFAULT 7');
+        $db->execRaw('UPDATE res_authors SET created_by = 8 WHERE id = 2');
+        $query = new QueryEngine($db, new ResourceRepository($db), new FieldRepository($db));
+        $options = [
+            'public' => true,
+            'ownCreatedBy' => 7,
+            'fieldAcl' => ['name' => ['readable' => false]],
+        ];
+        $rows = $query->findMany('authors', [1, 2, 3, 4, 5], $options);
+        $this->assertSame([1], array_keys($rows));
+        $this->assertArrayNotHasKey('name', $rows[1]);
+        $this->assertSame($rows[1], $query->find('authors', 1, $options));
+        $this->expectException(NotFoundException::class);
+        $query->find('authors', 2, $options);
+    }
+
+    public function testLargeRelationUsesBoundedBatches(): void
+    {
+        $db = self::relationDb();
+        $db->execRaw(<<<'SQL'
+            WITH RECURSIVE ids(id) AS (VALUES (6) UNION ALL SELECT id + 1 FROM ids WHERE id < 501)
+            INSERT INTO res_posts_links SELECT 1, id FROM ids;
+            INSERT INTO res_authors VALUES (501, 'Last', 'published', NULL);
+            SQL);
+        $log = self::traceReads($db);
+        $result = GraphQL::executeQuery(
+            self::schemaFactory($db)->schema(),
+            '{ post(id: 1) { links_entry { id } } }',
+            contextValue: [],
+        )->toArray();
+        $this->assertSame([1, 1, 2, 501], array_column($result['data']['post']['links_entry'], 'id'));
+        $this->assertSame([500, 1], $log->batchSizes);
+    }
+
+    public function testReusingDocumentAndSchemaRechecksDataAndAuthorization(): void
+    {
+        $db = self::relationDb();
+        $schema = self::schemaFactory($db)->schema();
+        $document = Parser::parse('{ post(id: 1) { author { name } links_entry { id } } }');
+        $run = static fn (): array => GraphQL::executeQuery(
+            $schema,
+            $document,
+            contextValue: ['relations' => new RelationLoader()],
+        )->toArray();
+        $this->assertSame('Ben', $run()['data']['post']['author']['name']);
+        $db->execRaw("UPDATE res_authors SET name = 'Updated' WHERE id = 2");
+        $this->assertSame('Updated', $run()['data']['post']['author']['name']);
+        $db->execRaw(<<<'SQL'
+            UPDATE cms_fields SET spec_json = '{"readable":false}' WHERE name = 'name';
+            SQL);
+        $this->assertSame(['name' => null], $run()['data']['post']['author']);
+        $db->execRaw("UPDATE cms_resources SET settings_json = '{}' WHERE id = 2");
+        $log = self::traceReads($db);
+        $denied = $run();
+        $this->assertSame(['Unauthorized', 'Unauthorized'], array_column($denied['errors'], 'message'));
+        $this->assertSame(['author' => null, 'links_entry' => null], $denied['data']['post']);
+        $this->assertSame([], $log->batchSizes);
+    }
+
+    public function testSequentialMutationsReadFreshRelatedEntries(): void
+    {
+        $db = self::seedResourceDb(withTable: true);
+        $db->execRaw(<<<'SQL'
+            UPDATE cms_resources SET settings_json = '{"public":{"read":true,"update":true}}';
+            INSERT INTO cms_fields VALUES
+                (2, 1, 'parent_id', 'relation', 1, '{"config":{"relatedSlug":"posts"}}');
+            ALTER TABLE res_posts ADD COLUMN parent_id INTEGER DEFAULT 1;
+            SQL);
+        // QueryEngine::patch uses MySQL SHOW COLUMNS. Substitute only the write on SQLite.
+        $schema = self::schemaFactory($db)->schema();
+        $mutation = $schema->getMutationType();
+        $this->assertInstanceOf(ObjectType::class, $mutation);
+        $mutation->getField('updatePosts')->resolveFn = static function (mixed $root, array $args) use ($db): array {
+            $db->execute('UPDATE res_posts SET title = ? WHERE id = 1', [$args['input']['title']]);
+
+            return ['id' => 1, 'parent_id' => 1];
+        };
+        $result = GraphQL::executeQuery(
+            $schema,
+            <<<'GRAPHQL'
+                mutation {
+                    a: updatePosts(id: 1, input: {title: "First"}) { parent { title } }
+                    b: updatePosts(id: 1, input: {title: "Second"}) { parent { title } }
+                }
+                GRAPHQL,
+            contextValue: ['relations' => new RelationLoader()],
+        )->toArray();
+        $this->assertSame(['data' => [
+            'a' => ['parent' => ['title' => 'First']],
+            'b' => ['parent' => ['title' => 'Second']],
+        ]], $result);
+    }
+
+    private static function relationDb(): Connection
+    {
+        $db = self::seedResourceDb(withRelation: true, withTable: true);
+        $db->execRaw(<<<'SQL'
+            UPDATE cms_resources SET settings_json = '{"public":{"read":true},"workflow":{"enabled":true}}' WHERE id = 2;
+            INSERT INTO cms_fields VALUES
+                (3, 1, 'links', 'relation', 2, '{"config":{"cardinality":"manyToMany","relatedSlug":"authors"}}');
+            ALTER TABLE res_posts ADD COLUMN author_id INTEGER DEFAULT 2;
+            INSERT INTO res_posts (id, author_id) VALUES (2, 1), (3, 2), (4, 3), (5, 4), (6, 5);
+            CREATE TABLE res_posts_links (left_id INTEGER, right_id INTEGER);
+            INSERT INTO res_posts_links VALUES (1, 2), (1, 1), (1, 1), (1, 3), (1, 4), (1, 5), (2, 2);
+            CREATE TABLE res_authors (id INTEGER PRIMARY KEY, name TEXT, status TEXT, deleted_at TEXT);
+            INSERT INTO res_authors VALUES (1, 'Ada', 'published', NULL), (2, 'Ben', 'published', NULL),
+                (3, 'Draft', 'draft', NULL), (4, 'Deleted', 'published', '2026-01-01');
+            SQL);
+
+        return $db;
+    }
+
+    private static function traceReads(Connection $db): object
+    {
+        $log = new class () {
+            /** @var list<int> */
+            public array $batchSizes = [];
+            public int $authorLookups = 0;
+        };
+        $db->pdo()->setAttribute(PDO::ATTR_STATEMENT_CLASS, [GraphqlReadStatement::class, [$log]]);
+
+        return $log;
+    }
+
     public function testPublicReadListViaGraphql(): void
     {
         $db = self::seedResourceDb(withTable: true);
@@ -294,5 +454,24 @@ final class GraphqlTest extends TestCase
         }
 
         return new Connection($pdo);
+    }
+}
+
+final class GraphqlReadStatement extends PDOStatement
+{
+    protected function __construct(private readonly object $log)
+    {
+    }
+
+    public function execute(?array $params = null): bool
+    {
+        if (str_contains($this->queryString, 'FROM `res_authors`')) {
+            $this->log->batchSizes[] = \count($params ?? []);
+        }
+        if (($params['key'] ?? null) === 'authors') {
+            ++$this->log->authorLookups;
+        }
+
+        return parent::execute($params);
     }
 }
