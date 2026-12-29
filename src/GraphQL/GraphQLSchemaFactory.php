@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Cms\GraphQL;
 
+use Cms\Api\EntryBatch;
 use Cms\Api\PublicApiAuthorizer;
 use Cms\Api\QueryEngine;
 use Cms\Auth\AuthContext;
@@ -13,6 +14,7 @@ use Cms\Fields\FieldRepository;
 use Cms\Resources\ResourceRepository;
 use Cms\Resources\ResourceService;
 use GraphQL\Error\Error;
+use GraphQL\Executor\Promise\Adapter\SyncPromise;
 use GraphQL\Type\Definition\InputObjectType;
 use GraphQL\Type\Definition\InputType;
 use GraphQL\Type\Definition\ObjectType;
@@ -413,6 +415,49 @@ final class GraphQLSchemaFactory
     }
 
     /**
+     * @param int|list<int> $target
+     * @param array<string, mixed> $context
+     * @return array<mixed>|SyncPromise|null
+     */
+    private function related(string $key, int|array $target, array $context, ResolveInfo $info): array|SyncPromise|null
+    {
+        $ids = \is_int($target) ? [$target] : $target;
+        $authorize = function () use ($key, $context): void {
+            $this->authorize($key, 'read', $context);
+        };
+        $project = static function (EntryBatch $batch) use ($target): ?array {
+            if (\is_int($target)) {
+                return $batch->get($target);
+            }
+            $out = [];
+            foreach ($target as $id) {
+                $entry = $batch->get($id);
+                if ($entry !== null) {
+                    $out[] = $entry;
+                }
+            }
+
+            return $out;
+        };
+        $onFailure = static fn (Throwable $error): null => \is_int($target) ? null : throw $error;
+        $loader = $context['relations'] ?? null;
+        if ($loader instanceof RelationLoader && $loader->canDefer) {
+            // Both cardinalities must complete in the same queue turn for nested batching.
+            return $loader->load($this->query, $key, $ids, $info, $authorize)
+                ->then($project)
+                ->then(null, $onFailure);
+        }
+
+        // Direct schema users and callers with pre-existing queued work read synchronously.
+        $authorize();
+        try {
+            return $project(RelationLoader::read($this->query, $key, $ids));
+        } catch (Throwable $error) {
+            return $onFailure($error);
+        }
+    }
+
+    /**
      * @return array<string, mixed>
      */
     private function oneRelationResolver(string $relatedKey, string $fkField): array
@@ -426,7 +471,7 @@ final class GraphQLSchemaFactory
                 array $args,
                 array $context,
                 ResolveInfo $info
-            ) use ($relatedKey, $fkField): ?array {
+            ) use ($relatedKey, $fkField): array|SyncPromise|null {
                 unset($args);
                 if (self::relationDepth($info) > self::MAX_RELATION_DEPTH) {
                     return null;
@@ -435,14 +480,8 @@ final class GraphQLSchemaFactory
                 if ($fk === null || $fk === '') {
                     return null;
                 }
-                $this->authorize($relatedKey, 'read', $context);
-                try {
-                    return $this->query->find($relatedKey, (int) $fk, ['public' => true]);
-                } catch (NotFoundException) {
-                    return null;
-                } catch (Throwable) {
-                    return null;
-                }
+
+                return $this->related($relatedKey, (int) $fk, $context, $info);
             },
         ];
     }
@@ -461,7 +500,7 @@ final class GraphQLSchemaFactory
                 array $args,
                 array $context,
                 ResolveInfo $info
-            ) use ($relatedKey, $fkField): array {
+            ) use ($relatedKey, $fkField): array|SyncPromise|null {
                 unset($args);
                 if (self::relationDepth($info) > self::MAX_RELATION_DEPTH) {
                     return [];
@@ -470,17 +509,9 @@ final class GraphQLSchemaFactory
                 if (!\is_array($ids) || $ids === []) {
                     return [];
                 }
-                $this->authorize($relatedKey, 'read', $context);
-                $out = [];
-                foreach ($ids as $id) {
-                    try {
-                        $out[] = $this->query->find($relatedKey, (int) $id, ['public' => true]);
-                    } catch (NotFoundException) {
-                        continue;
-                    }
-                }
+                $ids = array_values(array_map('intval', $ids));
 
-                return $out;
+                return $this->related($relatedKey, $ids, $context, $info);
             },
         ];
     }

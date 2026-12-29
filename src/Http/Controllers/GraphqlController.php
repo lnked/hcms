@@ -8,10 +8,10 @@ use Cms\Auth\AuthContext;
 use Cms\Core\Settings;
 use Cms\GraphQL\GraphQLSchemaFactory;
 use Cms\GraphQL\GraphqlSettings;
+use Cms\GraphQL\RelationExecutor;
 use Cms\Http\Request;
 use Cms\Http\Response;
 use GraphQL\Error\DebugFlag;
-use GraphQL\GraphQL;
 use RuntimeException;
 use Throwable;
 
@@ -91,17 +91,10 @@ HTML;
                 $operationName = null;
             }
 
-            $context = [
-                'auth' => $auth,
-                'relationDepth' => 0,
-                'request' => $request,
-            ];
-
-            $result = GraphQL::executeQuery(
+            $result = RelationExecutor::execute(
                 $this->schemaFactory->schema(),
                 $query,
-                null,
-                $context,
+                ['auth' => $auth, 'request' => $request],
                 $variableValues,
                 $operationName,
             );

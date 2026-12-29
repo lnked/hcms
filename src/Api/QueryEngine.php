@@ -18,6 +18,7 @@ use Cms\Resources\ResourceRepository;
 use Cms\Resources\ResourceService;
 use InvalidArgumentException;
 use RuntimeException;
+use Throwable;
 
 final class QueryEngine
 {
@@ -237,24 +238,52 @@ final class QueryEngine
      */
     public function find(string $slug, int $id, array $options = []): array
     {
+        return $this->findMany($slug, [$id], $options)->get($id)
+            ?? throw new NotFoundException('Resource not found');
+    }
+
+    /**
+     * Read by primary key with the same visibility as find. Omit inaccessible and missing rows.
+     *
+     * @param list<int> $ids
+     * @param array<string, mixed> $options
+     */
+    public function findMany(string $slug, array $ids, array $options = []): EntryBatch
+    {
+        if ($ids === []) {
+            return new EntryBatch();
+        }
         [$resource, $table, $fieldMap] = $this->resolve($slug, $options);
         $fieldMap = $this->applyFieldAclMap($fieldMap, $options);
-        $row = $this->db->selectOne(
-            'SELECT * FROM `' . $table . '` WHERE id = :id AND `deleted_at` IS NULL',
-            ['id' => $id],
-        );
-        if ($row === null) {
-            throw new NotFoundException('Resource not found');
-        }
-        $this->assertOwnEntry($row, $options);
         $settings = $this->settingsOf($resource);
-        $public = (bool) ($options['public'] ?? false);
         $workflow = \is_array($settings['workflow'] ?? null) ? $settings['workflow'] : [];
-        if ($public && (bool) ($workflow['enabled'] ?? false) && ($row['status'] ?? '') !== 'published') {
-            throw new NotFoundException('Resource not found');
+        $publishedOnly = ($options['public'] ?? false) && ($workflow['enabled'] ?? false);
+        $entries = [];
+        foreach (array_chunk(array_unique($ids), 500) as $chunk) {
+            $placeholders = implode(', ', array_fill(0, \count($chunk), '?'));
+            $rows = $this->db->select(
+                'SELECT * FROM `' . $table . '` WHERE id IN (' . $placeholders . ') AND `deleted_at` IS NULL',
+                $chunk,
+            );
+            foreach ($rows as $row) {
+                if ($publishedOnly && ($row['status'] ?? '') !== 'published') {
+                    continue;
+                }
+                try {
+                    $this->assertOwnEntry($row, $options);
+                } catch (NotFoundException) {
+                    continue;
+                }
+                $id = (int) $row['id'];
+                try {
+                    $entries[$id] = $this->serializer->serialize($row, $fieldMap, $slug);
+                } catch (Throwable $error) {
+                    $entries[$id] = $error;
+                }
+            }
         }
 
-        return $this->serializer->serialize($row, $fieldMap, $slug);
+        return new EntryBatch($entries);
     }
 
     /**
