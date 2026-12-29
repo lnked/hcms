@@ -100,9 +100,19 @@ final class GraphQLSchemaFactory
                 ],
                 'resolve' => function ($root, array $args, array $context) use ($publicKey): array {
                     unset($root);
-                    $this->authorize($publicKey, 'read', $context);
+                    try {
+                        $this->authorize($publicKey, 'read', $context);
 
-                    return $this->query->list($publicKey, $this->toListQuery($args), ['public' => true]);
+                        return $this->query->list($publicKey, $this->toListQuery($args), ['public' => true]);
+                    } catch (Throwable $error) {
+                        // A non-null root error would discard earlier nested authorization errors.
+                        $loader = $context['relations'] ?? null;
+                        if ($loader instanceof RelationLoader) {
+                            $loader->finishPending();
+                        }
+
+                        throw $error;
+                    }
                 },
             ];
 
@@ -439,19 +449,21 @@ final class GraphQLSchemaFactory
 
             return $out;
         };
+        $onFailure = static fn (Throwable $error): null => \is_int($target) ? null : throw $error;
         $loader = $context['relations'] ?? null;
-        if ($loader instanceof RelationLoader) {
-            $result = $loader->load($this->query, $key, $ids, $info, $authorize)->then($project);
-
-            return \is_int($target) ? $result->then(null, static fn (): null => null) : $result;
+        if ($loader instanceof RelationLoader && $loader->canDefer) {
+            // Both cardinalities must complete in the same queue turn for nested batching.
+            return $loader->load($this->query, $key, $ids, $info, $authorize)
+                ->then($project)
+                ->then(null, $onFailure);
         }
 
-        // Direct schema users without an execution-scoped loader have no queue cleanup.
+        // Direct schema users and callers with pre-existing queued work read synchronously.
         $authorize();
         try {
             return $project(RelationLoader::read($this->query, $key, $ids));
         } catch (Throwable $error) {
-            return \is_int($target) ? null : throw $error;
+            return $onFailure($error);
         }
     }
 

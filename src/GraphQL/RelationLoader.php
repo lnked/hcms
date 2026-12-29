@@ -10,6 +10,7 @@ use Cms\Api\QueryEngine;
 use Cms\Core\Exception\NotFoundException;
 use GraphQL\Deferred;
 use GraphQL\Error\Error;
+use GraphQL\Executor\Promise\Adapter\SyncPromiseQueue;
 use GraphQL\Type\Definition\ResolveInfo;
 
 /** One instance per execution. Only sibling resolvers share pending reads. */
@@ -21,9 +22,26 @@ final class RelationLoader
     /** @var array<string, array<string, Error>> */
     private array $denied = [];
 
+    public readonly bool $canDefer;
+
+    public function __construct()
+    {
+        $this->canDefer = SyncPromiseQueue::isEmpty();
+    }
+
+    public function finishPending(): void
+    {
+        if ($this->canDefer && $this->pending !== []) {
+            SyncPromiseQueue::run();
+        }
+    }
+
     public function cancelPending(): void
     {
         $this->pending = [];
+        if ($this->canDefer && !SyncPromiseQueue::isEmpty()) {
+            SyncPromiseQueue::run();
+        }
     }
 
     /**

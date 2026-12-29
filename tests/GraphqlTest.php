@@ -273,6 +273,58 @@ final class GraphqlTest extends TestCase
         $this->assertSame([], $log->batchSizes);
     }
 
+    #[TestWith([401, 1])]
+    #[TestWith([403, 1])]
+    #[TestWith([200, 99])]
+    public function testLaterRootErrorPreservesOnlyReachableNestedDenials(int $status, int $parentId): void
+    {
+        $db = self::relationDb();
+        $db->execRaw(<<<'SQL'
+            UPDATE cms_resources SET settings_json = '{}' WHERE id = 2;
+            INSERT INTO cms_fields VALUES (12, 1, 'parent_id', 'relation', 3, '{"config":{"relatedSlug":"posts"}}');
+            ALTER TABLE res_posts ADD COLUMN parent_id INTEGER;
+            SQL);
+        $db->execute('UPDATE res_posts SET parent_id = ? WHERE id = 1', [$parentId]);
+        (new GraphqlSettings(new Settings($db)))->setEnabled(true);
+        $log = self::traceReads($db);
+        $body = json_encode([
+            'query' => '{ post(id: 1) { parent { author { id } } } posts(sort: "invalidfield") { data { id } } }',
+        ], JSON_THROW_ON_ERROR);
+        $response = self::controller($db)->execute(
+            new Request('POST', '/api/graphql', [], [], null, $body, '127.0.0.1', 'test'),
+            $status === 403 ? new AuthContext(['type' => 'api', 'id' => 1], null) : null,
+        );
+        $result = json_decode($response->body, true, flags: JSON_THROW_ON_ERROR);
+
+        $this->assertSame($status, $response->status);
+        $paths = $status === 200 ? [['posts']] : [['post', 'parent', 'author'], ['posts']];
+        $this->assertSame($paths, array_column($result['errors'], 'path'));
+        $this->assertSame($status === 200 ? 0 : 1, $log->authorLookups);
+        $this->assertSame([], $log->batchSizes);
+    }
+
+    #[TestWith(['links_entry { manager { id } } author { manager { id } }'])]
+    #[TestWith(['author { manager { id } } links_entry { manager { id } }'])]
+    public function testNestedBatchIsIndependentOfSiblingOrder(string $fields): void
+    {
+        $db = self::relationDb();
+        $db->execRaw(<<<'SQL'
+            INSERT INTO cms_fields VALUES (12, 2, 'manager_id', 'relation', 1, '{"config":{"relatedSlug":"authors"}}');
+            ALTER TABLE res_authors ADD COLUMN manager_id INTEGER DEFAULT 1;
+            SQL);
+        $log = self::traceReads($db);
+        $result = GraphQL::executeQuery(
+            self::schemaFactory($db)->schema(),
+            '{ post(id: 1) { ' . $fields . ' } }',
+            contextValue: ['relations' => new RelationLoader()],
+        )->toArray();
+
+        $this->assertArrayNotHasKey('errors', $result);
+        $this->assertSame(1, $result['data']['post']['author']['manager']['id']);
+        $this->assertSame(1, $result['data']['post']['links_entry'][0]['manager']['id']);
+        $this->assertSame([5, 1], $log->batchSizes);
+    }
+
     public function testAbortedReadCannotRunDuringNextRequest(): void
     {
         $db = self::relationDb();
@@ -282,6 +334,7 @@ final class GraphqlTest extends TestCase
         $result = json_decode($response->body, true, flags: JSON_THROW_ON_ERROR);
         $this->assertSame([['posts']], array_column($result['errors'], 'path'));
 
+        $this->assertSame([5], $log->batchSizes);
         $next = self::relationDb();
         (new GraphqlSettings(new Settings($next)))->setEnabled(true);
         $body = '{"query":"{ post(id: 1) { author { name } } }"}';
@@ -291,8 +344,8 @@ final class GraphqlTest extends TestCase
         );
         $result = json_decode($response->body, true, flags: JSON_THROW_ON_ERROR);
         $this->assertSame('Ben', $result['data']['post']['author']['name']);
-        $this->assertSame([], $log->batchSizes);
-        $this->assertSame(1, $log->authorLookups);
+        $this->assertSame([5], $log->batchSizes);
+        $this->assertSame(2, $log->authorLookups);
     }
 
     public function testRepeatedAbortsReleaseOnlyTheirOwnPendingReads(): void
@@ -314,11 +367,12 @@ final class GraphqlTest extends TestCase
         try {
             $controller->execute(self::abortingRequest(), null);
             $this->assertFalse($ran);
+            $beforeDrain = $log->batchSizes;
         } finally {
             SyncPromiseQueue::run();
         }
         $this->assertTrue($ran);
-        $this->assertSame([], $log->batchSizes);
+        $this->assertSame($beforeDrain, $log->batchSizes);
     }
 
     public function testDirectExecutionWithoutLoaderLeavesNoDeferredReadsOnAbort(): void
