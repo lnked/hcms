@@ -199,14 +199,19 @@ final class GraphqlTest extends TestCase
         $this->assertSame(2, $log->authorLookups, 'Authorize and resolve the target once each.');
     }
 
-    public function testSerializationFailureOnlyAffectsRelationsUsingThatEntry(): void
-    {
+    /** @param class-string<\Throwable> $exception */
+    #[TestWith(['{"id":4,"rotation":"90"}', \TypeError::class])]
+    #[TestWith(['4', \PDOException::class])] // No cms_media table in this fixture.
+    public function testSerializationFailureOnlyAffectsRelationsUsingThatEntry(
+        string $photo,
+        string $exception,
+    ): void {
         $db = self::relationDb();
         $db->execRaw(<<<'SQL'
             INSERT INTO cms_fields VALUES (11, 2, 'photo', 'image', 1, '{}');
             ALTER TABLE res_authors ADD COLUMN photo TEXT;
-            UPDATE res_authors SET photo = '{"id":4,"rotation":"90"}' WHERE id = 1;
             SQL);
+        $db->execute('UPDATE res_authors SET photo = ? WHERE id = 1', [$photo]);
         $log = self::traceReads($db);
         $result = GraphQL::executeQuery(
             self::schemaFactory($db)->schema(),
@@ -227,7 +232,7 @@ final class GraphqlTest extends TestCase
         $this->assertSame([5], $log->batchSizes);
 
         $query = new QueryEngine($db, new ResourceRepository($db), new FieldRepository($db));
-        $this->expectException(\TypeError::class);
+        $this->expectException($exception);
         $query->find('authors', 1, ['public' => true]);
     }
 

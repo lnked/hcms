@@ -17,7 +17,6 @@ use Cms\Resources\ResourceApiService;
 use Cms\Resources\ResourceRepository;
 use Cms\Resources\ResourceService;
 use InvalidArgumentException;
-use PDOException;
 use RuntimeException;
 use Throwable;
 
@@ -278,8 +277,6 @@ final class QueryEngine
                 $id = (int) $row['id'];
                 try {
                     $entries[$id] = $this->serializer->serialize($row, $fieldMap, $slug);
-                } catch (PDOException $error) {
-                    throw $error;
                 } catch (Throwable $error) {
                     $entries[$id] = $error;
                 }
