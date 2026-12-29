@@ -70,11 +70,13 @@ List response mirrors REST: `{ data, meta { total, page, limit } }`.
 - Max nested depth: **3** (then nested fields resolve to `null` / `[]`)
 - Custom resource APIs are REST-only (not in GraphQL v1)
 
-The HTTP controller creates a fresh `RelationLoader` for each operation. Within a
-root field, sibling relations share one read authorization per target resource and
-load up to 500 distinct IDs per target query via `QueryEngine::findMany`. Each root
-list starts a new batch. Earlier relations finish first so that a list error cannot
-discard their authorization errors. The 500-ID limit applies to target rows.
+The HTTP endpoint creates a fresh `RelationLoader` for each operation. Sibling
+relations, including those under different root lists, share one read authorization
+per target resource and load up to 500 distinct IDs per target query via
+`QueryEngine::findMany`. If a non-null field fails, already scheduled reads finish
+before webonyx records the failure so nested authorization errors remain visible.
+A custom executor or a nonempty promise queue uses synchronous relation reads.
+The 500-ID limit applies to target rows.
 Join-table lookups and media expansion still run during entry serialization.
 Missing or invisible rows resolve to `null` for a single relation and are skipped in
 lists, preserving the order and duplicates of visible IDs. Serial mutations read afresh.

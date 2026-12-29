@@ -17,7 +17,6 @@ use GraphQL\Error\Error;
 use GraphQL\Executor\Promise\Adapter\SyncPromise;
 use GraphQL\Type\Definition\InputObjectType;
 use GraphQL\Type\Definition\InputType;
-use GraphQL\Type\Definition\IntType;
 use GraphQL\Type\Definition\ObjectType;
 use GraphQL\Type\Definition\ResolveInfo;
 use GraphQL\Type\Definition\Type;
@@ -101,9 +100,6 @@ final class GraphQLSchemaFactory
                 ],
                 'resolve' => function ($root, array $args, array $context) use ($publicKey): array {
                     unset($root);
-                    // Errors during list completion also abort this non-null root.
-                    // Finish earlier subtrees before resolving or completing the list.
-                    self::finishPendingRelations($context);
                     $this->authorize($publicKey, 'read', $context);
 
                     return $this->query->list($publicKey, $this->toListQuery($args), ['public' => true]);
@@ -321,15 +317,7 @@ final class GraphQLSchemaFactory
         $fields = [
             'id' => [
                 'type' => Type::nonNull(Type::int()),
-                'resolve' => static function (array $row, array $args, array $context): int {
-                    $id = (int) ($row['id'] ?? 0);
-                    // A non-null ID overflow aborts the list before earlier rows finish.
-                    if ($id > IntType::MAX_INT || $id < IntType::MIN_INT) {
-                        self::finishPendingRelations($context);
-                    }
-
-                    return $id;
-                },
+                'resolve' => static fn (array $row): int => (int) ($row['id'] ?? 0),
             ],
             'createdAt' => [
                 'type' => Type::string(),
@@ -411,15 +399,6 @@ final class GraphQLSchemaFactory
         }
 
         return $fields;
-    }
-
-    /** @param array<string, mixed> $context */
-    private static function finishPendingRelations(array $context): void
-    {
-        $loader = $context['relations'] ?? null;
-        if ($loader instanceof RelationLoader) {
-            $loader->finishPending();
-        }
     }
 
     private static function relationDepth(ResolveInfo $info): int

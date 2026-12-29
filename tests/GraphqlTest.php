@@ -14,16 +14,19 @@ use Cms\Database\Connection;
 use Cms\Fields\FieldRepository;
 use Cms\GraphQL\GraphQLSchemaFactory;
 use Cms\GraphQL\GraphqlSettings;
+use Cms\GraphQL\RelationExecutor;
 use Cms\GraphQL\RelationLoader;
 use Cms\Http\Controllers\GraphqlController;
 use Cms\Http\Request;
 use Cms\Resources\ResourceRepository;
+use GraphQL\Executor\Executor;
 use GraphQL\Executor\Promise\Adapter\SyncPromiseQueue;
 use GraphQL\GraphQL;
 use GraphQL\Language\Parser;
 use GraphQL\Type\Definition\ObjectType;
 use PDO;
 use PDOStatement;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
 
@@ -273,34 +276,61 @@ final class GraphqlTest extends TestCase
         $this->assertSame([], $log->batchSizes);
     }
 
-    public function testEachRootListBatchesAllItsParents(): void
+    public function testCustomExecutorIsPreservedAndRunsOnceWithoutDeferredReads(): void
+    {
+        $db = self::relationDb();
+        (new GraphqlSettings(new Settings($db)))->setEnabled(true);
+        $log = self::traceReads($db);
+        $previous = Executor::getImplementationFactory();
+        $calls = 0;
+        $custom = static function (mixed ...$args) use ($previous, &$calls): \GraphQL\Executor\ExecutorImplementation {
+            ++$calls;
+
+            return $previous(...$args);
+        };
+        Executor::setImplementationFactory($custom);
+        try {
+            $response = self::controller($db)->execute(self::abortingRequest(), null);
+            $this->assertSame($custom, Executor::getImplementationFactory());
+            $this->assertSame(1, $calls);
+            $this->assertSame([1, 5], $log->batchSizes);
+            $this->assertTrue(SyncPromiseQueue::isEmpty());
+            $result = json_decode($response->body, true, flags: JSON_THROW_ON_ERROR);
+            $this->assertSame([['posts']], array_column($result['errors'], 'path'));
+        } finally {
+            Executor::setImplementationFactory($previous);
+        }
+    }
+
+    public function testSiblingRootListsShareOneBatch(): void
     {
         $db = self::relationDb();
         $log = self::traceReads($db);
-        $result = GraphQL::executeQuery(
+        $result = RelationExecutor::execute(
             self::schemaFactory($db)->schema(),
             '{ first: posts { data { author { id } } } second: posts { data { author { id } } } }',
-            contextValue: ['relations' => new RelationLoader()],
+            [],
+            null,
+            null,
         )->toArray();
 
         $this->assertArrayNotHasKey('errors', $result);
         $this->assertCount(6, $result['data']['first']['data']);
         $this->assertSame($result['data']['first'], $result['data']['second']);
-        $this->assertSame([5, 5], $log->batchSizes);
+        $this->assertSame([5], $log->batchSizes);
     }
 
-    #[TestWith([401, 1, 'sort'])]
-    #[TestWith([403, 1, 'sort'])]
-    #[TestWith([200, 99, 'sort'])]
-    #[TestWith([401, 1, 'directive'])]
-    #[TestWith([403, 1, 'directive'])]
-    #[TestWith([200, 99, 'directive'])]
-    #[TestWith([401, 1, 'overflow'])]
-    #[TestWith([403, 1, 'overflow'])]
-    #[TestWith([200, 99, 'overflow'])]
-    #[TestWith([401, 1, 'same-list'])]
-    #[TestWith([403, 1, 'same-list'])]
-    #[TestWith([200, 99, 'same-list'])]
+    /** @return iterable<string, array{int, int, string}> */
+    public static function completionFailures(): iterable
+    {
+        foreach (['sort', 'directive', 'overflow', 'same-list', 'meta', 'alias', 'schema'] as $failure) {
+            yield $failure . ' unauthorized' => [401, 1, $failure];
+            yield $failure . ' forbidden' => [403, 1, $failure];
+            yield $failure . ' missing parent' => [200, 99, $failure];
+        }
+    }
+
+    #[DataProvider('completionFailures')]
     public function testListErrorPreservesOnlyReachableNestedDenials(
         int $status,
         int $parentId,
@@ -316,7 +346,21 @@ final class GraphqlTest extends TestCase
         (new GraphqlSettings(new Settings($db)))->setEnabled(true);
         $log = self::traceReads($db);
         $first = 'post(id: 1) { parent { author { id } } }';
+        $list = 'posts(sort: "id") { data { parent { author { id } } } ';
+        $directive = 'query ($show: Boolean = true) { ';
         $payload = match ($failure) {
+            'meta' => [
+                'query' => $directive . $list . ' meta { total @include(if: $show) } } }',
+                'variables' => ['show' => null],
+            ],
+            'alias' => [
+                'query' => $directive . $list . ' other: data { id @include(if: $show) } } }',
+                'variables' => ['show' => null],
+            ],
+            'schema' => [
+                'query' => $directive . $first . ' __schema { queryType @include(if: $show) { name } } }',
+                'variables' => ['show' => null],
+            ],
             'sort' => ['query' => '{ ' . $first . ' posts(sort: "invalidfield") { data { id } } }'],
             'directive' => [
                 'query' => 'query ($show: Boolean = true) { ' . $first . ' posts { data @include(if: $show) { id } } }',
@@ -330,15 +374,25 @@ final class GraphqlTest extends TestCase
             $db->execRaw('INSERT INTO res_posts (id) VALUES (2147483648)');
         }
         $body = json_encode($payload, JSON_THROW_ON_ERROR);
+        $previous = Executor::getImplementationFactory();
         $response = self::controller($db)->execute(
             new Request('POST', '/api/graphql', [], [], null, $body, '127.0.0.1', 'test'),
             $status === 403 ? new AuthContext(['type' => 'api', 'id' => 1], null) : null,
         );
         $result = json_decode($response->body, true, flags: JSON_THROW_ON_ERROR);
 
+        $this->assertSame($previous, Executor::getImplementationFactory());
         $this->assertSame($status, $response->status);
-        $listPath = $overflow ? ['posts', 'data', 6, 'id'] : ['posts'];
-        $deniedPath = $failure === 'same-list' ? ['posts', 'data', 0, 'parent', 'author'] : ['post', 'parent', 'author'];
+        $listPath = match ($failure) {
+            'meta' => ['posts', 'meta'],
+            'alias' => ['posts', 'other', 0],
+            'schema' => ['__schema'],
+            'overflow', 'same-list' => ['posts', 'data', 6, 'id'],
+            default => ['posts'],
+        };
+        $deniedPath = \in_array($failure, ['same-list', 'meta', 'alias'], true)
+            ? ['posts', 'data', 0, 'parent', 'author']
+            : ['post', 'parent', 'author'];
         $paths = $status === 200 ? [$listPath] : [$deniedPath, $listPath];
         $this->assertSame($paths, array_column($result['errors'], 'path'));
         $this->assertSame($status === 200 ? 0 : 1, $log->authorLookups);
@@ -553,14 +607,17 @@ final class GraphqlTest extends TestCase
         $schema = self::schemaFactory($db)->schema();
         $mutation = $schema->getMutationType();
         $this->assertInstanceOf(ObjectType::class, $mutation);
-        $mutation->getField('updatePosts')->resolveFn = static function (mixed $root, array $args) use ($db): array {
+        $writes = [];
+        $mutation->getField('updatePosts')->resolveFn = static function (mixed $root, array $args) use ($db, &$writes): array {
+            $writes[] = $args['input']['title'];
             $db->execute('UPDATE res_posts SET title = ? WHERE id = 1', [$args['input']['title']]);
             $settings = ['public' => ['read' => $args['input']['title'] !== 'Private']];
             $db->execute('UPDATE cms_resources SET settings_json = ?', [json_encode($settings, JSON_THROW_ON_ERROR)]);
 
             return ['id' => 1, 'parent_id' => 1];
         };
-        $result = GraphQL::executeQuery(
+        $previous = Executor::getImplementationFactory();
+        $result = RelationExecutor::execute(
             $schema,
             <<<'GRAPHQL'
                 mutation {
@@ -569,8 +626,12 @@ final class GraphqlTest extends TestCase
                     b: updatePosts(id: 1, input: {title: "Second"}) { parent { title } }
                 }
                 GRAPHQL,
-            contextValue: ['relations' => new RelationLoader()],
+            [],
+            null,
+            null,
         )->toArray();
+        $this->assertSame($previous, Executor::getImplementationFactory());
+        $this->assertSame(['Private', 'First', 'Second'], $writes);
         $this->assertSame(['Unauthorized'], array_column($result['errors'], 'message'));
         $this->assertSame([['denied', 'parent']], array_column($result['errors'], 'path'));
         $this->assertSame([
