@@ -273,11 +273,39 @@ final class GraphqlTest extends TestCase
         $this->assertSame([], $log->batchSizes);
     }
 
-    #[TestWith([401, 1])]
-    #[TestWith([403, 1])]
-    #[TestWith([200, 99])]
-    public function testLaterRootErrorPreservesOnlyReachableNestedDenials(int $status, int $parentId): void
+    public function testEachRootListBatchesAllItsParents(): void
     {
+        $db = self::relationDb();
+        $log = self::traceReads($db);
+        $result = GraphQL::executeQuery(
+            self::schemaFactory($db)->schema(),
+            '{ first: posts { data { author { id } } } second: posts { data { author { id } } } }',
+            contextValue: ['relations' => new RelationLoader()],
+        )->toArray();
+
+        $this->assertArrayNotHasKey('errors', $result);
+        $this->assertCount(6, $result['data']['first']['data']);
+        $this->assertSame($result['data']['first'], $result['data']['second']);
+        $this->assertSame([5, 5], $log->batchSizes);
+    }
+
+    #[TestWith([401, 1, 'sort'])]
+    #[TestWith([403, 1, 'sort'])]
+    #[TestWith([200, 99, 'sort'])]
+    #[TestWith([401, 1, 'directive'])]
+    #[TestWith([403, 1, 'directive'])]
+    #[TestWith([200, 99, 'directive'])]
+    #[TestWith([401, 1, 'overflow'])]
+    #[TestWith([403, 1, 'overflow'])]
+    #[TestWith([200, 99, 'overflow'])]
+    #[TestWith([401, 1, 'same-list'])]
+    #[TestWith([403, 1, 'same-list'])]
+    #[TestWith([200, 99, 'same-list'])]
+    public function testListErrorPreservesOnlyReachableNestedDenials(
+        int $status,
+        int $parentId,
+        string $failure,
+    ): void {
         $db = self::relationDb();
         $db->execRaw(<<<'SQL'
             UPDATE cms_resources SET settings_json = '{}' WHERE id = 2;
@@ -287,9 +315,21 @@ final class GraphqlTest extends TestCase
         $db->execute('UPDATE res_posts SET parent_id = ? WHERE id = 1', [$parentId]);
         (new GraphqlSettings(new Settings($db)))->setEnabled(true);
         $log = self::traceReads($db);
-        $body = json_encode([
-            'query' => '{ post(id: 1) { parent { author { id } } } posts(sort: "invalidfield") { data { id } } }',
-        ], JSON_THROW_ON_ERROR);
+        $first = 'post(id: 1) { parent { author { id } } }';
+        $payload = match ($failure) {
+            'sort' => ['query' => '{ ' . $first . ' posts(sort: "invalidfield") { data { id } } }'],
+            'directive' => [
+                'query' => 'query ($show: Boolean = true) { ' . $first . ' posts { data @include(if: $show) { id } } }',
+                'variables' => ['show' => null],
+            ],
+            'overflow' => ['query' => '{ ' . $first . ' posts(sort: "id") { data { id } } }'],
+            'same-list' => ['query' => '{ posts(sort: "id") { data { id parent { author { id } } } } }'],
+        };
+        $overflow = $failure === 'overflow' || $failure === 'same-list';
+        if ($overflow) {
+            $db->execRaw('INSERT INTO res_posts (id) VALUES (2147483648)');
+        }
+        $body = json_encode($payload, JSON_THROW_ON_ERROR);
         $response = self::controller($db)->execute(
             new Request('POST', '/api/graphql', [], [], null, $body, '127.0.0.1', 'test'),
             $status === 403 ? new AuthContext(['type' => 'api', 'id' => 1], null) : null,
@@ -297,7 +337,9 @@ final class GraphqlTest extends TestCase
         $result = json_decode($response->body, true, flags: JSON_THROW_ON_ERROR);
 
         $this->assertSame($status, $response->status);
-        $paths = $status === 200 ? [['posts']] : [['post', 'parent', 'author'], ['posts']];
+        $listPath = $overflow ? ['posts', 'data', 6, 'id'] : ['posts'];
+        $deniedPath = $failure === 'same-list' ? ['posts', 'data', 0, 'parent', 'author'] : ['post', 'parent', 'author'];
+        $paths = $status === 200 ? [$listPath] : [$deniedPath, $listPath];
         $this->assertSame($paths, array_column($result['errors'], 'path'));
         $this->assertSame($status === 200 ? 0 : 1, $log->authorLookups);
         $this->assertSame([], $log->batchSizes);
