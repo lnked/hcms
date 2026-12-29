@@ -17,7 +17,9 @@ use Cms\Resources\ResourceApiService;
 use Cms\Resources\ResourceRepository;
 use Cms\Resources\ResourceService;
 use InvalidArgumentException;
+use PDOException;
 use RuntimeException;
+use Throwable;
 
 final class QueryEngine
 {
@@ -237,7 +239,7 @@ final class QueryEngine
      */
     public function find(string $slug, int $id, array $options = []): array
     {
-        return $this->findMany($slug, [$id], $options)[$id]
+        return $this->findMany($slug, [$id], $options)->get($id)
             ?? throw new NotFoundException('Resource not found');
     }
 
@@ -246,12 +248,11 @@ final class QueryEngine
      *
      * @param list<int> $ids
      * @param array<string, mixed> $options
-     * @return array<int, array<string, mixed>>
      */
-    public function findMany(string $slug, array $ids, array $options = []): array
+    public function findMany(string $slug, array $ids, array $options = []): EntryBatch
     {
         if ($ids === []) {
-            return [];
+            return new EntryBatch();
         }
         [$resource, $table, $fieldMap] = $this->resolve($slug, $options);
         $fieldMap = $this->applyFieldAclMap($fieldMap, $options);
@@ -274,11 +275,18 @@ final class QueryEngine
                 } catch (NotFoundException) {
                     continue;
                 }
-                $entries[(int) $row['id']] = $this->serializer->serialize($row, $fieldMap, $slug);
+                $id = (int) $row['id'];
+                try {
+                    $entries[$id] = $this->serializer->serialize($row, $fieldMap, $slug);
+                } catch (PDOException $error) {
+                    throw $error;
+                } catch (Throwable $error) {
+                    $entries[$id] = $error;
+                }
             }
         }
 
-        return $entries;
+        return new EntryBatch($entries);
     }
 
     /**

@@ -199,6 +199,55 @@ final class GraphqlTest extends TestCase
         $this->assertSame(2, $log->authorLookups, 'Authorize and resolve the target once each.');
     }
 
+    public function testSerializationFailureOnlyAffectsRelationsUsingThatEntry(): void
+    {
+        $db = self::relationDb();
+        $db->execRaw(<<<'SQL'
+            INSERT INTO cms_fields VALUES (11, 2, 'photo', 'image', 1, '{}');
+            ALTER TABLE res_authors ADD COLUMN photo TEXT;
+            UPDATE res_authors SET photo = '{"id":4,"rotation":"90"}' WHERE id = 1;
+            SQL);
+        $log = self::traceReads($db);
+        $result = GraphQL::executeQuery(
+            self::schemaFactory($db)->schema(),
+            '{ posts(sort: "id") { data { author { name } links_entry { name } } } }',
+            contextValue: ['relations' => new RelationLoader()],
+        )->toArray();
+
+        $ben = ['name' => 'Ben'];
+        $this->assertSame([
+            ['author' => $ben, 'links_entry' => null],
+            ['author' => null, 'links_entry' => [$ben]],
+            ['author' => $ben, 'links_entry' => []],
+            ['author' => null, 'links_entry' => []],
+            ['author' => null, 'links_entry' => []],
+            ['author' => null, 'links_entry' => []],
+        ], $result['data']['posts']['data']);
+        $this->assertSame([['posts', 'data', 0, 'links_entry']], array_column($result['errors'], 'path'));
+        $this->assertSame([5], $log->batchSizes);
+
+        $query = new QueryEngine($db, new ResourceRepository($db), new FieldRepository($db));
+        $this->expectException(\TypeError::class);
+        $query->find('authors', 1, ['public' => true]);
+    }
+
+    public function testFailedTargetQueryPreservesSingleAndListErrorHandling(): void
+    {
+        $db = self::relationDb();
+        $db->execRaw('ALTER TABLE res_authors RENAME TO unavailable_authors');
+        $result = GraphQL::executeQuery(
+            self::schemaFactory($db)->schema(),
+            '{ post(id: 1) { author { name } links_entry { name } } }',
+            contextValue: ['relations' => new RelationLoader()],
+        )->toArray();
+
+        $this->assertSame(['author' => null, 'links_entry' => null], $result['data']['post']);
+        $this->assertSame([['post', 'links_entry']], array_column($result['errors'], 'path'));
+        $query = new QueryEngine($db, new ResourceRepository($db), new FieldRepository($db));
+        $this->expectException(\PDOException::class);
+        $query->find('authors', 1, ['public' => true]);
+    }
+
     #[TestWith([401, 'Unauthorized'])]
     #[TestWith([403, 'Forbidden'])]
     public function testDeniedRelationsShareAuthorizationAndReportEachPath(int $status, string $message): void
@@ -244,9 +293,13 @@ final class GraphqlTest extends TestCase
             'fieldAcl' => ['name' => ['readable' => false]],
         ];
         $rows = $query->findMany('authors', [1, 2, 3, 4, 5], $options);
-        $this->assertSame([1], array_keys($rows));
-        $this->assertArrayNotHasKey('name', $rows[1]);
-        $this->assertSame($rows[1], $query->find('authors', 1, $options));
+        foreach ([2, 3, 4, 5] as $id) {
+            $this->assertNull($rows->get($id));
+        }
+        $entry = $rows->get(1);
+        $this->assertNotNull($entry);
+        $this->assertArrayNotHasKey('name', $entry);
+        $this->assertSame($entry, $query->find('authors', 1, $options));
         $this->expectException(NotFoundException::class);
         $query->find('authors', 2, $options);
     }

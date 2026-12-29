@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Cms\GraphQL;
 
+use Cms\Api\EntryBatch;
 use Cms\Api\PublicApiAuthorizer;
 use Cms\Api\QueryEngine;
 use Cms\Auth\AuthContext;
@@ -453,7 +454,13 @@ final class GraphQLSchemaFactory
                 $id = (int) $fk;
 
                 return $this->related($relatedKey, [$id], $context)->then(
-                    static fn (array $rows): ?array => $rows[$id] ?? null,
+                    static function (EntryBatch $batch) use ($id): ?array {
+                        try {
+                            return $batch->get($id);
+                        } catch (Throwable) {
+                            return null;
+                        }
+                    },
                     static fn (Throwable $error): null => $error instanceof Error ? throw $error : null,
                 );
             },
@@ -485,11 +492,12 @@ final class GraphQLSchemaFactory
                 }
                 $ids = array_values(array_map('intval', $ids));
 
-                return $this->related($relatedKey, $ids, $context)->then(static function (array $rows) use ($ids): array {
+                return $this->related($relatedKey, $ids, $context)->then(static function (EntryBatch $batch) use ($ids): array {
                     $out = [];
                     foreach ($ids as $id) {
-                        if (isset($rows[$id])) {
-                            $out[] = $rows[$id];
+                        $entry = $batch->get($id);
+                        if ($entry !== null) {
+                            $out[] = $entry;
                         }
                     }
 

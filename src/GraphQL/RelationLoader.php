@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Cms\GraphQL;
 
 use Closure;
+use Cms\Api\EntryBatch;
 use Cms\Api\QueryEngine;
 use Cms\Core\Exception\NotFoundException;
 use GraphQL\Deferred;
@@ -24,7 +25,7 @@ final class RelationLoader
         if (!isset($this->pending[$key])) {
             $this->pending[$key] = [
                 'ids' => [],
-                'result' => new Deferred(function () use ($query, $key, $authorize): array {
+                'result' => new Deferred(function () use ($query, $key, $authorize): EntryBatch {
                     // Later levels and serial mutation fields must see fresh data.
                     $ids = array_keys($this->pending[$key]['ids']);
                     unset($this->pending[$key]);
@@ -32,7 +33,7 @@ final class RelationLoader
                     try {
                         return $query->findMany($key, $ids, ['public' => true]);
                     } catch (NotFoundException) {
-                        return [];
+                        return new EntryBatch();
                     }
                 }),
             ];
