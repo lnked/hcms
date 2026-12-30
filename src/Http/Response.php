@@ -92,6 +92,16 @@ final class Response
         if ($stream === false) {
             return null;
         }
+
+        return self::stream($stream, $headers);
+    }
+
+    /**
+     * @param resource $stream
+     * @param array<string, string> $headers
+     */
+    public static function stream($stream, array $headers): ?self
+    {
         $stat = fstat($stream);
         if ($stat === false || ($stat['mode'] & 0170000) !== 0100000) {
             fclose($stream);

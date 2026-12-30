@@ -22,6 +22,10 @@ final class ResourcePackageService
     public const MAX_BYTES = 50 * 1024 * 1024;
     public const MAX_ENTRIES = 5000;
 
+    private const BASE64_CHUNK_BYTES = 3 * 16384;
+    private const MEDIA_ITEM_END = "\"\n        }";
+    private const PACKAGE_END = "]\n}\n";
+
     private const SYSTEM_ENTRY_KEYS = [
         'id',
         'createdAt',
@@ -48,6 +52,11 @@ final class ResourcePackageService
      * @return array{body: string, contentType: string, filename: string}
      */
     public function export(int $resourceId, bool $includeData): array
+    {
+        return $this->exportFile($resourceId, $includeData)->contents();
+    }
+
+    public function exportFile(int $resourceId, bool $includeData): ExportFile
     {
         $resource = $this->resources->find($resourceId);
         if ($resource === null) {
@@ -97,44 +106,71 @@ final class ResourcePackageService
             'apis' => $apis,
         ];
 
-        if ($includeData) {
-            if ((string) $resource['status'] !== 'published') {
-                throw new InvalidArgumentException('Resource must be published to export data');
-            }
-            $slug = (string) $resource['slug'];
-            $entries = $this->query->listAll($slug);
-            if (\count($entries) > self::MAX_ENTRIES) {
-                throw new InvalidArgumentException('Export exceeds ' . self::MAX_ENTRIES . ' entries limit');
-            }
+        $slug = (string) $resource['slug'];
+        $file = new ExportFile($slug . '.cms-resource.json', 'application/json; charset=utf-8', self::MAX_BYTES);
+        if (!$includeData) {
+            $file->write(ExportFile::json($package) . "\n");
 
-            $mediaFieldNames = $this->mediaFieldNames($fieldRows);
-            $mediaIds = self::collectMediaIds($entries, $mediaFieldNames);
-            $media = [];
-            foreach ($mediaIds as $mediaId) {
-                $item = $this->media->exportForPackage($mediaId);
-                if ($item !== null) {
-                    $media[] = $item;
-                }
-            }
-
-            $package['entries'] = $entries;
-            $package['media'] = $media;
+            return $file;
+        }
+        if ((string) $resource['status'] !== 'published') {
+            throw new InvalidArgumentException('Resource must be published to export data');
         }
 
-        $body = json_encode($package, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT);
-        if ($body === false) {
-            throw new InvalidArgumentException('Failed to encode package JSON');
+        // Leave the package object open while writing the two variable-length arrays.
+        $file->write(substr(ExportFile::json($package), 0, -2) . ",\n    \"entries\": [");
+        $mediaFieldNames = $this->mediaFieldNames($fieldRows);
+        $mediaIds = [];
+        foreach ($this->query->exportRows($slug, self::MAX_ENTRIES) as $index => $entry) {
+            $file->write($index === 0 ? "\n" : ",\n");
+            $file->write(ExportFile::json($entry, 2));
+            foreach (self::collectMediaIds([$entry], $mediaFieldNames) as $id) {
+                $mediaIds[$id] = true;
+            }
         }
-        $body .= "\n";
-        if (\strlen($body) > self::MAX_BYTES) {
-            throw new InvalidArgumentException('Export package exceeds 50MB limit');
+        $file->write((isset($index) ? "\n    " : '') . "],\n    \"media\": [");
+        $hasMedia = false;
+        foreach ($mediaIds as $id => $_) {
+            $item = $this->media->openForPackage($id);
+            if ($item === null) {
+                continue;
+            }
+            try {
+                $file->write($hasMedia ? ",\n" : "\n");
+                $hasMedia = true;
+                $metadata = ExportFile::json($item['metadata'], 2);
+                $file->write(rtrim(substr($metadata, 0, -1)) . ",\n            \"contentBase64\": \"");
+                $this->writeBase64($file, $item['stream']);
+                $file->write(self::MEDIA_ITEM_END);
+            } finally {
+                fclose($item['stream']);
+            }
         }
+        $file->write(($hasMedia ? "\n    " : '') . self::PACKAGE_END);
 
-        return [
-            'body' => $body,
-            'contentType' => 'application/json; charset=utf-8',
-            'filename' => (string) $resource['slug'] . '.cms-resource.json',
-        ];
+        return $file;
+    }
+
+    /** @param resource $stream */
+    private function writeBase64(ExportFile $file, $stream): void
+    {
+        $stat = fstat($stream);
+        if ($stat === false) {
+            throw new RuntimeException('Failed to inspect package media');
+        }
+        $remaining = $stat['size'];
+        // Include the closing string, media object, array and package before reading any file bytes.
+        $file->checkSpace(4 * intdiv($remaining + 2, 3) + \strlen(self::MEDIA_ITEM_END . "\n    " . self::PACKAGE_END));
+        while ($remaining > 0) {
+            // Every non-final chunk must encode complete groups of three bytes.
+            $length = min($remaining, self::BASE64_CHUNK_BYTES);
+            $bytes = stream_get_contents($stream, $length);
+            if ($bytes === false || \strlen($bytes) !== $length) {
+                throw new RuntimeException('Failed to read package media');
+            }
+            $file->write(base64_encode($bytes));
+            $remaining -= $length;
+        }
     }
 
     /**

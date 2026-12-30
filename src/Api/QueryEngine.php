@@ -29,6 +29,8 @@ final class QueryEngine
 
     private readonly ManyToManySync $manyToMany;
 
+    private const EXPORT_BATCH_SIZE = 100;
+
     public function __construct(
         private readonly Connection $db,
         private readonly ResourceRepository $resources,
@@ -224,8 +226,71 @@ final class QueryEngine
     public function listAll(string $slug, array $options = []): array
     {
         [, $table, $fieldMap] = $this->resolve($slug, $options);
+
+        return $this->entryBatch($slug, $table, $fieldMap);
+    }
+
+    /** @return \Generator<int, array<string, mixed>> */
+    public function exportRows(string $slug, ?int $maxEntries = null): \Generator
+    {
+        [, $table, $fieldMap] = $this->resolve($slug);
+        $from = ' FROM `' . $table . '` WHERE `deleted_at` IS NULL';
+        if ($maxEntries === null) {
+            $upper = $this->db->selectOne('SELECT MAX(`id`) AS last_id' . $from)['last_id'] ?? null;
+        } else {
+            $ids = $this->db->select('SELECT `id`' . $from . ' ORDER BY `id` ASC LIMIT ' . ($maxEntries + 1));
+            if (\count($ids) > $maxEntries) {
+                throw new InvalidArgumentException('Export exceeds ' . $maxEntries . ' entries limit');
+            }
+            $upper = $ids === [] ? null : $ids[array_key_last($ids)]['id'];
+            unset($ids);
+        }
+
+        $after = null;
+        $count = 0;
+        while ($upper !== null) {
+            $rows = $this->entryBatch($slug, $table, $fieldMap, $after, (int) $upper);
+            if ($rows === []) {
+                break;
+            }
+            foreach ($rows as $row) {
+                // A previously deleted entry below the high-water mark may have been restored.
+                if ($maxEntries !== null && ++$count > $maxEntries) {
+                    throw new InvalidArgumentException('Export exceeds ' . $maxEntries . ' entries limit');
+                }
+                $after = (int) $row['id'];
+                yield $row;
+            }
+            if ($after === (int) $upper) {
+                break;
+            }
+        }
+    }
+
+    /**
+     * @param array<string, array<string, mixed>> $fieldMap
+     * @return list<array<string, mixed>>
+     */
+    private function entryBatch(
+        string $slug,
+        string $table,
+        array $fieldMap,
+        ?int $after = null,
+        ?int $upper = null,
+    ): array {
+        $sql = 'SELECT * FROM `' . $table . '` WHERE `deleted_at` IS NULL';
+        $params = [];
+        if ($upper !== null) {
+            $sql .= ' AND `id` <= :upper';
+            $params['upper'] = $upper;
+            if ($after !== null) {
+                $sql .= ' AND `id` > :after';
+                $params['after'] = $after;
+            }
+        }
         $rows = $this->db->select(
-            'SELECT * FROM `' . $table . '` WHERE `deleted_at` IS NULL ORDER BY `id` ASC',
+            $sql . ' ORDER BY `id` ASC' . ($upper === null ? '' : ' LIMIT ' . self::EXPORT_BATCH_SIZE),
+            $params,
         );
 
         return array_map(fn (array $row): array => $this->serializer->serialize($row, $fieldMap, $slug), $rows);
