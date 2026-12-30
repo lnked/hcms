@@ -15,6 +15,7 @@ use function file_get_contents as nativeGetContents;
 use function file_put_contents as nativePutContents;
 use function fwrite as nativeWrite;
 use function gmdate as nativeGmdate;
+use function tempnam as nativeTempnam;
 
 require \dirname(__DIR__, 2) . '/vendor/autoload.php';
 
@@ -33,6 +34,11 @@ function gmdate(string $format, ?int $timestamp = null): string
 function fwrite($stream, string $data): int|false
 {
     return is_file('short-write') ? \strlen($data) - 1 : nativeWrite($stream, $data);
+}
+
+function tempnam(string $directory, string $prefix): string|false
+{
+    return is_file('fail-tempnam') ? false : nativeTempnam($directory, $prefix);
 }
 
 function file_get_contents(string $path): string|false
@@ -75,6 +81,8 @@ final class BackupTestConnection
 
     public function pdo(): \PDO
     {
+        touch('restore-sql-started');
+
         throw new \RuntimeException('Test database boundary reached');
     }
 
@@ -139,6 +147,7 @@ $response = match ($argv[1]) {
     'download' => $controller->download($request, $auth, $id),
     'safety-download' => $controller->download($request, $auth, 'data-pre-restore-' . gmdate('Ymd\THis')),
     'list' => $controller->list($request, $auth),
+    'status' => $controller->status($request, $auth),
     'restore' => $controller->restore($request, $auth, $id),
     'push' => $controller->push($request, $auth, $id),
     default => $controller->create($request, $auth),

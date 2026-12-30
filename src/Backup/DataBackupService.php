@@ -288,11 +288,11 @@ final class DataBackupService
         $dir = $this->backupsDir() . '/' . $id;
         $this->prepareRestoreDirectory($dir, $id);
 
-        $this->writeStatus('running', 'pre-restore-backup', null, ['id' => $id]);
-        $safety = $this->createSafetySnapshot();
-
+        $context = ['id' => $id];
         try {
-            $this->writeStatus('running', 'restore-sql', null, ['id' => $id, 'safety' => $safety]);
+            $this->writeStatus('running', 'pre-restore-backup', null, $context);
+            $context['safety'] = $this->createSafetySnapshot();
+            $this->writeStatus('running', 'restore-sql', null, $context);
             $this->restorer->restoreFromFile($dir . '/database.sql');
 
             $uploadsSrc = $dir . '/uploads';
@@ -303,14 +303,11 @@ final class DataBackupService
                 $this->archiver->copyTree($uploadsSrc, $media);
             }
 
-            $this->writeStatus('done', 'restored', null, ['id' => $id, 'safety' => $safety]);
+            $this->writeStatus('done', 'restored', null, $context);
 
-            return ['id' => $id, 'safetyBackup' => $safety];
+            return ['id' => $id, 'safetyBackup' => $context['safety']];
         } catch (Throwable $e) {
-            $this->writeStatus('failed', 'restore-error', $e->getMessage(), [
-                'id' => $id,
-                'safety' => $safety,
-            ]);
+            $this->writeStatus('failed', 'restore-error', $e->getMessage(), $context);
 
             throw $e;
         }

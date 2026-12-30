@@ -362,6 +362,41 @@ final class DataBackupServiceTest extends TestCase
         self::assertStringNotContainsString($id, $response);
     }
 
+    /** @return iterable<string, array{string, string}> */
+    public static function safetyFailures(): iterable
+    {
+        yield 'SQL short write' => ['short-write', 'Cannot write SQL dump'];
+        yield 'manifest temp file unavailable' => ['fail-tempnam', 'Cannot write backup manifest'];
+    }
+
+    #[DataProvider('safetyFailures')]
+    public function testFailedSafetySnapshotEndsRestoreBeforeSql(string $failure, string $error): void
+    {
+        $this->create();
+        touch($this->root . '/' . $failure);
+        [, $response] = $this->runWorker('restore');
+        self::assertStringStartsWith('422 ', $response);
+        self::assertStringContainsString($error, $response);
+        self::assertFileDoesNotExist($this->root . '/restore-sql-started');
+        $status = $this->restoreStatus();
+        self::assertSame($error, $status['error']);
+        self::assertArrayNotHasKey('safety', $status);
+        $this->assertArchive(self::FIRST);
+    }
+
+    /** @return array<string, mixed> */
+    private function restoreStatus(): array
+    {
+        [, $response] = $this->runWorker('status');
+        self::assertStringStartsWith('200 ', $response);
+        $status = json_decode(substr($response, \strlen('200 ')), true)['data'];
+        self::assertSame('failed', $status['state']);
+        self::assertSame('restore-error', $status['step']);
+        self::assertSame(self::FIRST, $status['id']);
+
+        return $status;
+    }
+
     public function testRestoreNeverOverlaysAnIncompleteDirectoryAndSupportsStandaloneZip(): void
     {
         $this->create();
@@ -399,6 +434,8 @@ final class DataBackupServiceTest extends TestCase
         [, $response] = $this->runWorker('restore');
         self::assertStringContainsString('Test database boundary reached', $response);
         self::assertFileExists($dir . '/manifest.json');
+        self::assertFileExists($this->root . '/restore-sql-started');
+        self::assertSame('data-pre-restore-20261231T235959', $this->restoreStatus()['safety']);
         $this->assertArchive(self::FIRST);
     }
 
