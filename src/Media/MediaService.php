@@ -458,6 +458,9 @@ HTACCESS;
             throw new InvalidArgumentException('Cannot regenerate a variant; pass the original media id');
         }
         $this->assertRaster($row);
+        if ($sizes !== []) {
+            $this->images->assertAvailable();
+        }
         $this->maybeReencode($mediaId, $encodeFormat);
 
         $this->deleteChildren($mediaId);

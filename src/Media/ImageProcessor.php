@@ -144,15 +144,17 @@ final class ImageProcessor
         ];
     }
 
-    /**
-     * @return \GdImage
-     */
-    private function load(string $path): \GdImage
+    public function assertAvailable(): void
     {
         // Without GD every call below would die with "undefined function"; say why instead.
         if (!\function_exists('imagecreatetruecolor')) {
             throw new InvalidArgumentException('PHP extension gd is required for image transforms');
         }
+    }
+
+    private function load(string $path): \GdImage
+    {
+        $this->assertAvailable();
         if (!is_file($path)) {
             throw new InvalidArgumentException('Image file not found');
         }
