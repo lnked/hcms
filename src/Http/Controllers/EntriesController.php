@@ -626,7 +626,7 @@ final class EntriesController
                 ? null
                 : array_values(array_filter(array_map('trim', explode(',', $fieldsParam)), static fn (string $f): bool => $f !== ''));
 
-            $result = $this->importExport->export($slug, $format, $fields);
+            $result = $this->importExport->exportFile($slug, $format, $fields);
             $this->audit->log(
                 $request,
                 'entry.exported',
@@ -636,9 +636,10 @@ final class EntriesController
                 ['slug' => $slug, 'format' => $format, 'fields' => $fields],
             );
 
-            return Response::text($result['body'], 200, $result['contentType'])->withHeaders([
-                'Content-Disposition' => 'attachment; filename="' . $result['filename'] . '"',
-            ]);
+            return Response::stream($result->takeStream(), [
+                'Content-Type' => $result->contentType,
+                'Content-Disposition' => 'attachment; filename="' . $result->filename . '"',
+            ]) ?? Response::error('INTERNAL_ERROR', 'Failed to open export', 500);
         } catch (ValidationFailedException $e) {
             return Response::error($e->errorCode(), $e->getMessage(), $e->status(), $e->fields() ?? []);
         } catch (InvalidArgumentException $e) {

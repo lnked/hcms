@@ -26,32 +26,38 @@ final class EntryImportExportService
      */
     public function export(string $slug, string $format, ?array $fields = null): array
     {
+        return $this->exportFile($slug, $format, $fields)->contents();
+    }
+
+    /** @param list<string>|null $fields */
+    public function exportFile(string $slug, string $format, ?array $fields = null): ExportFile
+    {
         $format = $this->normalizeFormat($format);
-        $rows = $this->query->listAll($slug);
-        $columns = $this->resolveExportColumns($rows, $fields);
-        $projected = array_map(
-            fn (array $row): array => $this->projectRow($row, $columns),
-            $rows,
+        $rows = $this->query->exportRows($slug);
+        $first = $rows->current();
+        $columns = $this->resolveExportColumns($first, $fields);
+        if ($first === null) {
+            $rows = [];
+        }
+        $file = new ExportFile(
+            $slug . '-entries.' . $format,
+            $format === 'json' ? 'application/json; charset=utf-8' : 'text/csv; charset=utf-8',
         );
-
         if ($format === 'json') {
-            $body = json_encode($projected, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT);
-            if ($body === false) {
-                throw new InvalidArgumentException('Failed to encode JSON export');
+            $file->write('[');
+            foreach ($rows as $index => $row) {
+                $file->write($index === 0 ? "\n" : ",\n");
+                $file->write(ExportFile::json($this->projectRow($row, $columns), 1));
             }
-
-            return [
-                'body' => $body . "\n",
-                'contentType' => 'application/json; charset=utf-8',
-                'filename' => $slug . '-entries.json',
-            ];
+            $file->write(isset($index) ? "\n]\n" : "]\n");
+        } else {
+            $file->write($this->csvLine($columns) . "\n");
+            foreach ($rows as $row) {
+                $file->write($this->csvRow($row, $columns) . "\n");
+            }
         }
 
-        return [
-            'body' => $this->encodeCsv($projected, $columns),
-            'contentType' => 'text/csv; charset=utf-8',
-            'filename' => $slug . '-entries.csv',
-        ];
+        return $file;
     }
 
     /**
@@ -103,14 +109,24 @@ final class EntryImportExportService
     {
         $lines = [$this->csvLine($columns)];
         foreach ($rows as $row) {
-            $cells = [];
-            foreach ($columns as $column) {
-                $cells[] = $this->csvCell($row[$column] ?? null);
-            }
-            $lines[] = $this->csvLine($cells);
+            $lines[] = $this->csvRow($row, $columns);
         }
 
         return implode("\n", $lines) . "\n";
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     * @param list<string> $columns
+     */
+    private function csvRow(array $row, array $columns): string
+    {
+        $cells = [];
+        foreach ($columns as $column) {
+            $cells[] = $this->csvCell($row[$column] ?? null);
+        }
+
+        return $this->csvLine($cells);
     }
 
     /**
@@ -209,11 +225,11 @@ final class EntryImportExportService
     }
 
     /**
-     * @param list<array<string, mixed>> $rows
+     * @param array<string, mixed>|null $first
      * @param list<string>|null $fields
      * @return list<string>
      */
-    private function resolveExportColumns(array $rows, ?array $fields): array
+    private function resolveExportColumns(?array $first, ?array $fields): array
     {
         if ($fields !== null && $fields !== []) {
             $columns = [];
@@ -230,11 +246,11 @@ final class EntryImportExportService
             return array_values(array_unique($columns));
         }
 
-        if ($rows === []) {
+        if ($first === null) {
             return ['id', 'createdAt', 'updatedAt'];
         }
 
-        return array_keys($rows[0]);
+        return array_keys($first);
     }
 
     /**

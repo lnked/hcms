@@ -898,26 +898,48 @@ HTACCESS;
      */
     public function exportForPackage(int $id): ?array
     {
+        $item = $this->openForPackage($id);
+        if ($item === null) {
+            return null;
+        }
+        try {
+            $bytes = stream_get_contents($item['stream']);
+
+            return $bytes === false ? null : $item['metadata'] + ['contentBase64' => base64_encode($bytes)];
+        } finally {
+            fclose($item['stream']);
+        }
+    }
+
+    /**
+     * The caller owns the returned stream.
+     *
+     * @return array{
+     *     metadata: array{id: int, originalName: string, mime: string, width: ?int, height: ?int},
+     *     stream: resource
+     * }|null
+     */
+    public function openForPackage(int $id): ?array
+    {
         $row = $this->findRow($id);
         if ($row === null) {
             return null;
         }
         $absolute = $this->paths->media() . '/' . $row['disk_path'];
-        if (!is_file($absolute)) {
-            return null;
-        }
-        $bytes = file_get_contents($absolute);
-        if ($bytes === false) {
+        $stream = is_file($absolute) ? @fopen($absolute, 'rb') : false;
+        if ($stream === false) {
             return null;
         }
 
         return [
-            'id' => $id,
-            'originalName' => (string) $row['original_name'],
-            'mime' => (string) $row['mime'],
-            'width' => $row['width'] === null ? null : (int) $row['width'],
-            'height' => $row['height'] === null ? null : (int) $row['height'],
-            'contentBase64' => base64_encode($bytes),
+            'metadata' => [
+                'id' => $id,
+                'originalName' => (string) $row['original_name'],
+                'mime' => (string) $row['mime'],
+                'width' => $row['width'] === null ? null : (int) $row['width'],
+                'height' => $row['height'] === null ? null : (int) $row['height'],
+            ],
+            'stream' => $stream,
         ];
     }
 

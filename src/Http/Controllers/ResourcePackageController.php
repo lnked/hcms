@@ -29,7 +29,7 @@ final class ResourcePackageController
                 ['1', 'true', 'yes'],
                 true,
             );
-            $result = $this->packages->export($id, $includeData);
+            $result = $this->packages->exportFile($id, $includeData);
             $this->audit->log(
                 $request,
                 'resource.package_exported',
@@ -39,9 +39,10 @@ final class ResourcePackageController
                 ['includeData' => $includeData],
             );
 
-            return Response::text($result['body'], 200, $result['contentType'])->withHeaders([
-                'Content-Disposition' => 'attachment; filename="' . $result['filename'] . '"',
-            ]);
+            return Response::stream($result->takeStream(), [
+                'Content-Type' => $result->contentType,
+                'Content-Disposition' => 'attachment; filename="' . $result->filename . '"',
+            ]) ?? Response::error('INTERNAL_ERROR', 'Failed to open export', 500);
         } catch (InvalidArgumentException $e) {
             return Response::error('VALIDATION_ERROR', $e->getMessage(), 422);
         } catch (RuntimeException $e) {
