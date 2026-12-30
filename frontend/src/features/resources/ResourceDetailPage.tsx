@@ -18,6 +18,7 @@ import { SchemaBuilder } from '@/features/schema-builder/SchemaBuilder'
 import { useAcl } from '@/hooks/useAcl'
 import { useI18n } from '@/i18n'
 import { api } from '@/lib/api'
+import { apiFieldErrors } from '@/lib/formErrors'
 import { showSuccess } from '@/lib/toast'
 import styles from './ResourceDetailPage.module.css'
 import type { SchemaField } from '@/types/field'
@@ -104,8 +105,8 @@ export function ResourceDetailPage() {
   })
 
   const saveSchema = useMutation({
-    mutationFn: () => {
-      const fields = schema.map(({ clientKey: _clientKey, ...field }) => field)
+    mutationFn: (submitted: SchemaField[]) => {
+      const fields = submitted.map(({ clientKey: _clientKey, ...field }) => field)
       return api<SchemaField[]>(`/admin/api/resources/${resourceId}/fields`, {
         method: 'PUT',
         body: JSON.stringify({ fields }),
@@ -258,7 +259,7 @@ export function ResourceDetailPage() {
 
       {tab === 'schema' ? (
         <Card>
-          <Form onSubmit={() => saveSchema.mutate()}>
+          <Form onSubmit={() => saveSchema.mutate(schema)}>
             <CardHeader className={styles.schemaHeader}>
               <div>
                 <CardTitle>{t('resources.schema')}</CardTitle>
@@ -276,9 +277,12 @@ export function ResourceDetailPage() {
             <CardContent className={styles.schemaBody}>
               <SchemaBuilder
                 schema={schema}
-                onChange={(next) => {
-                  setDraftSchema(next)
-                }}
+                validation={
+                  saveSchema.isError
+                    ? { submitted: saveSchema.variables, errors: apiFieldErrors(saveSchema.error) }
+                    : undefined
+                }
+                onChange={setDraftSchema}
               />
             </CardContent>
           </Form>

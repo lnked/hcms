@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Cms\Fields;
 
 use Cms\Content\Slug;
+use Cms\Core\Exception\ValidationFailedException;
 use Cms\Core\MetadataCache;
 use Cms\Database\Connection;
 use Cms\Resources\ResourceRepository;
@@ -46,6 +47,28 @@ final class FieldService
      */
     public function replaceSchema(int $resourceId, array $incoming): array
     {
+        $this->writeSchema($resourceId, $incoming, importing: false);
+
+        return $this->listForResource($resourceId);
+    }
+
+    /**
+     * Packages may refer to resources imported later.
+     *
+     * @param list<array<string, mixed>> $incoming
+     * @return list<string> Unresolved relation warnings
+     */
+    public function importSchema(int $resourceId, array $incoming): array
+    {
+        return $this->writeSchema($resourceId, $incoming, importing: true);
+    }
+
+    /**
+     * @param list<array<string, mixed>> $incoming
+     * @return list<string>
+     */
+    private function writeSchema(int $resourceId, array $incoming, bool $importing): array
+    {
         $resource = $this->resources->find($resourceId);
         if ($resource === null) {
             throw new RuntimeException('Resource not found', 404);
@@ -56,6 +79,8 @@ final class FieldService
         foreach ($incoming as $index => $field) {
             $normalized[] = $this->normalizeIncoming($field, $index, $names);
         }
+
+        $warnings = $this->checkRelationTargets($normalized, importing: $importing);
 
         $pdo = $this->db->pdo();
         $pdo->beginTransaction();
@@ -83,7 +108,7 @@ final class FieldService
 
         $this->metadata?->invalidate();
 
-        return $this->listForResource($resourceId);
+        return $warnings;
     }
 
     /**
@@ -103,6 +128,7 @@ final class FieldService
             $names[(string) $row['name']] = true;
         }
         $field = $this->normalizeIncoming($payload, \count($existing), $names);
+        $this->checkRelationTargets([$field], single: true);
         $created = $this->fields->create([
             'content_type_id' => $contentTypeId,
             'name' => $field['name'],
@@ -136,6 +162,7 @@ final class FieldService
 
         $merged = array_merge($this->serialize($existing), $payload);
         $field = $this->normalizeIncoming($merged, (int) $existing['sort_order'], $names);
+        $this->checkRelationTargets([$field], single: true);
         $updated = $this->fields->update($fieldId, [
             'name' => $field['name'],
             'type' => $field['type'],
@@ -173,6 +200,43 @@ final class FieldService
     }
 
     /**
+     * @param list<array{name: string, type: string, spec: array<string, mixed>}> $fields
+     * @return list<string>
+     */
+    private function checkRelationTargets(array $fields, bool $single = false, bool $importing = false): array
+    {
+        $targets = [];
+        foreach ($fields as $index => $field) {
+            if ($field['type'] === 'relation') {
+                $targets[$index] = (string) $field['spec']['config']['relatedSlug'];
+            }
+        }
+
+        $statuses = $this->resources->statusesBySlug(array_values($targets));
+        $errors = [];
+        foreach ($targets as $index => $slug) {
+            $status = $statuses[$slug] ?? null;
+            if ($status === 'published') {
+                continue;
+            }
+            $path = $single ? 'config.relatedSlug' : "fields.{$index}.config.relatedSlug";
+            $reason = $status === null ? 'missing' : 'not published';
+            $errors[$path] = [\sprintf(
+                'Related resource "%s" is %s for field "%s"',
+                $slug,
+                $reason,
+                $fields[$index]['name'],
+            )];
+        }
+        $messages = array_column($errors, 0);
+        if (!$importing && $errors !== []) {
+            throw new ValidationFailedException(implode('. ', $messages), $errors);
+        }
+
+        return $messages;
+    }
+
+    /**
      * @param array<string, mixed> $field
      * @param array<string, true> $usedNames
      * @return array{name: string, type: string, sort_order: int, spec: array<string, mixed>}
@@ -204,12 +268,16 @@ final class FieldService
             $field,
         ));
         $fieldType->validateConfig($spec->config);
+        $normalizedSpec = $spec->toArray();
+        if ($type === 'relation') {
+            $normalizedSpec['config']['relatedSlug'] = trim((string) $spec->config['relatedSlug']);
+        }
 
         return [
             'name' => $name,
             'type' => $type,
             'sort_order' => isset($field['sortOrder']) ? (int) $field['sortOrder'] : $index,
-            'spec' => $spec->toArray(),
+            'spec' => $normalizedSpec,
         ];
     }
 

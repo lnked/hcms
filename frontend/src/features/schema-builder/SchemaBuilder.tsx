@@ -2,6 +2,7 @@ import { clsx } from 'clsx'
 import { Crop, GripVertical, Images, Plus, Settings2, Trash2 } from 'lucide-react'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { AnchorPicker } from '@/components/AnchorPicker'
+import { FieldError } from '@/components/FieldError'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { controlFieldClass } from '@/components/ui/control'
@@ -26,13 +27,19 @@ import {
   type SchemaField,
 } from '@/types/field'
 import styles from './SchemaBuilder.module.css'
+import type { FieldErrors } from '@/lib/formErrors'
 
 interface SchemaBuilderProps {
   schema: SchemaField[]
   onChange: (schema: SchemaField[]) => void
+  validation?: { submitted: SchemaField[]; errors: FieldErrors }
 }
 
-export function SchemaBuilder({ schema, onChange }: SchemaBuilderProps) {
+function fieldKey(field: SchemaField, index: number) {
+  return field.id != null ? `field-${field.id}` : (field.clientKey ?? `draft-${index}`)
+}
+
+export function SchemaBuilder({ schema, onChange, validation }: SchemaBuilderProps) {
   const { t } = useI18n()
   const [editingIndex, setEditingIndex] = useState<number | null>(null)
   const editFormRef = useRef<HTMLDivElement>(null)
@@ -40,6 +47,13 @@ export function SchemaBuilder({ schema, onChange }: SchemaBuilderProps) {
 
   const { fieldTypeDescriptors, fieldTypes, descriptorByName } = useFieldTypes()
   const encodeCaps = useMediaEncodeCapabilities()
+
+  // API paths refer to the submitted order. Rows can move or change while saving.
+  const rejected = new Map<string, { slug: unknown; messages: string[] }>()
+  validation?.submitted.forEach((field, index) => {
+    const messages = validation.errors[`fields.${index}.config.relatedSlug`]
+    if (messages) rejected.set(fieldKey(field, index), { slug: field.config.relatedSlug, messages })
+  })
 
   function reorder(from: number, to: number) {
     if (from === to || from < 0 || to < 0 || from >= schema.length || to >= schema.length) return
@@ -133,11 +147,17 @@ export function SchemaBuilder({ schema, onChange }: SchemaBuilderProps) {
 
       <ul ref={listRef} className={styles.list} onDragOver={onListDragOver} onDrop={onListDrop}>
         {schema.map((field, index) => {
+          const key = fieldKey(field, index)
+          const error = rejected.get(key)
+          const messages =
+            field.type === 'relation' && error && error.slug === field.config.relatedSlug
+              ? error.messages
+              : undefined
           const shiftY = rowShiftY(index)
           const isDragging = dragIndex === index
           return (
             <li
-              key={field.id != null ? `field-${field.id}` : (field.clientKey ?? `draft-${index}`)}
+              key={key}
               ref={(node) => {
                 rowRefs.current[index] = node
               }}
@@ -180,6 +200,7 @@ export function SchemaBuilder({ schema, onChange }: SchemaBuilderProps) {
                     )}
                   </div>
                   <p className={styles.rowName}>{field.name || '—'}</p>
+                  {editingIndex !== index ? <FieldError messages={messages} /> : null}
                 </div>
                 <Button
                   type="button"
@@ -620,10 +641,12 @@ export function SchemaBuilder({ schema, onChange }: SchemaBuilderProps) {
                       <div className={styles.field}>
                         <Label>{t('schema.relation.relatedSlug')}</Label>
                         <Input
+                          aria-invalid={messages?.length ? true : undefined}
                           value={configString(field.config.relatedSlug)}
                           onChange={(e) => patchConfig(index, { relatedSlug: e.target.value })}
                           placeholder="posts"
                         />
+                        <FieldError messages={messages} />
                       </div>
                       <div className={styles.field}>
                         <Label>{t('schema.relation.cardinality')}</Label>
