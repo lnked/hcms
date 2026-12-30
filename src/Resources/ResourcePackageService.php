@@ -209,25 +209,7 @@ final class ResourcePackageService
 
             return $field;
         }, $fields);
-        $this->fields->replaceSchema($resourceId, $importFields);
-
-        foreach ($fields as $field) {
-            if (($field['type'] ?? '') !== 'relation') {
-                continue;
-            }
-            $config = \is_array($field['config'] ?? null) ? $field['config'] : [];
-            $relatedSlug = isset($config['relatedSlug']) && \is_string($config['relatedSlug'])
-                ? trim($config['relatedSlug'])
-                : '';
-            if ($relatedSlug === '') {
-                continue;
-            }
-            $related = $this->resources->findBySlug($relatedSlug);
-            if ($related === null) {
-                $warnings[] = 'Related resource "' . $relatedSlug . '" is missing for field "'
-                    . ($field['name'] ?? '') . '"';
-            }
-        }
+        $warnings = array_merge($warnings, $this->fields->importSchema($resourceId, $importFields));
 
         foreach ($apis as $apiPayload) {
             if (!\is_array($apiPayload)) {

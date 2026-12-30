@@ -55,6 +55,23 @@ final class ResourceRepository
     }
 
     /**
+     * @param list<string> $slugs
+     * @return array<string, string>
+     */
+    public function statusesBySlug(array $slugs): array
+    {
+        $slugs = array_values(array_unique($slugs));
+        if ($slugs === []) {
+            return [];
+        }
+
+        $placeholders = implode(', ', array_fill(0, \count($slugs), '?'));
+        $rows = $this->db->select("SELECT slug, status FROM cms_resources WHERE slug IN ({$placeholders})", $slugs);
+
+        return array_column($rows, 'status', 'slug');
+    }
+
+    /**
      * Resolve a public route segment (`/api/{key}` or `/api/v1/{key}`) by endpoint first, then slug.
      *
      * @return array<string, mixed>|null
