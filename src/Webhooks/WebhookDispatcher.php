@@ -99,7 +99,11 @@ final class WebhookDispatcher
             $result['error_message'] = 'Delivery lease expired, result unknown';
         } else {
             $payload = json_decode((string) $job['payload'], true, flags: JSON_THROW_ON_ERROR);
-            $result = $this->send($webhook, $event, $payload, (string) $job['id'], (string) $job['event_id']);
+            [$body, $headers] = $this->prepare($webhook, $event, $payload, (string) $job['id'], (string) $job['event_id']);
+            if (!$this->webhooks->renewLease((int) $job['id'], (string) $job['lease_token'])) {
+                return;
+            }
+            $result = $this->send((string) $webhook['url'], $body, $headers);
         }
         $this->webhooks->finishAttempt($job, $result, $result['status'] === 'success' ? null : $retry);
     }
@@ -124,18 +128,20 @@ final class WebhookDispatcher
             'error_message' => null,
         ]);
 
+        [$body, $headers] = $this->prepare($webhook, $event, $payload, (string) $pending['id']);
+
         return $this->webhooks->updateDelivery(
             (int) $pending['id'],
-            $this->send($webhook, $event, $payload, (string) $pending['id']),
+            $this->send((string) $webhook['url'], $body, $headers),
         );
     }
 
     /**
      * @param array<string, mixed> $webhook
      * @param array<string, mixed> $payload
-     * @return array{response_code: ?int, duration_ms: int, status: string, error_message: ?string}
+     * @return array{string, array<string, string>}
      */
-    private function send(
+    private function prepare(
         array $webhook,
         string $event,
         array $payload,
@@ -174,7 +180,16 @@ final class WebhookDispatcher
             }
         }
 
-        $result = ($this->httpClient)((string) $webhook['url'], $body, $headers);
+        return [$body, $headers];
+    }
+
+    /**
+     * @param array<string, string> $headers
+     * @return array{response_code: ?int, duration_ms: int, status: string, error_message: ?string}
+     */
+    private function send(string $url, string $body, array $headers): array
+    {
+        $result = ($this->httpClient)($url, $body, $headers);
         $ok = $result['status'] !== null && $result['status'] >= 200 && $result['status'] < 300;
         $error = $ok ? null : ($result['error'] ?? ('HTTP ' . ($result['status'] ?? 'n/a')));
         if ($error !== null && mb_strlen($error) > self::ERROR_LIMIT) {

@@ -326,4 +326,45 @@ final class WebhookDispatcherTest extends TestCase
         self::assertSame([], $this->webhooks->deliveriesForWebhook(1));
         self::assertFalse($this->db->pdo()->inTransaction());
     }
+
+    public function testStalledWorkerCannotSendUpdateAfterAnotherWorkerDeliveredDelete(): void
+    {
+        $this->subscribe();
+        $sent = [];
+        $client = static function (string $url, string $body, array $headers) use (&$sent): array {
+            $sent[] = $headers['X-HCMS-Event'];
+            $status = $headers['X-HCMS-Event'] === 'entry.deleted' ? 204 : 503;
+
+            return ['status' => $status, 'body' => '', 'error' => null, 'durationMs' => 1];
+        };
+        $stalled = new WebhookDispatcher($this->webhooks, $client);
+        $other = new WebhookDispatcher($this->webhooks, $client);
+        $stalled->dispatch('entry.updated', ['entry' => ['id' => 7]], 1);
+        $stalled->dispatch('entry.deleted', ['entryId' => 7], 1);
+        $job = $this->webhooks->claimDue();
+        self::assertNotNull($job);
+
+        $this->now += 31;
+        self::assertSame(1, $other->runDue());
+        ++$this->now;
+        self::assertSame(1, $other->runDue());
+        $this->now += 2;
+        self::assertSame(2, $other->runDue());
+
+        // Resume the first worker exactly between claimDue() and process().
+        (new \ReflectionMethod($stalled, 'process'))->invoke($stalled, $job);
+        self::assertSame(['entry.updated', 'entry.updated', 'entry.deleted'], $sent);
+    }
+
+    public function testExpiredLeaseCannotBeRevivedEvenBeforeReclaim(): void
+    {
+        $this->subscribe();
+        $worker = new WebhookDispatcher($this->webhooks, static fn () => self::fail('Expired lease sent HTTP'));
+        $worker->dispatch('entry.updated', ['entry' => ['id' => 7]], 1);
+        $job = $this->webhooks->claimDue();
+        self::assertNotNull($job);
+        $this->now += 31;
+        (new \ReflectionMethod($worker, 'process'))->invoke($worker, $job);
+        self::assertSame('pending', $this->webhooks->findDelivery(1)['status']);
+    }
 }

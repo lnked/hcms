@@ -77,7 +77,7 @@ Reject → клиенту `422` с `error.code` / `error.message` из отве�
 { "data": { "id": 42, "…" }, "hook": { "ticketId": "T-9001" } }
 ```
 
-Async side-effects (Telegram, CRM) по-прежнему через [Webhooks](webhooks.md) после ответа.
+Для асинхронной отправки в Telegram или CRM используйте [Webhooks](webhooks.md). CMS ставит события в очередь до ответа. Для доставки настройте регулярный запуск `php cms webhooks:run` через cron. Кнопка «Тест» выполняет один синхронный запрос в обход очереди.
 
 ### Admin API
 
@@ -117,7 +117,7 @@ POST /api/inbound/contact
   → sync POST targetUrl (HMAC, phase=inbound)
   → accept? mutate payload
   → optional fieldMap + resource before_create hooks + INSERT
-  → after_create hooks + async webhook entry.created (meta.source=inbound)
+  → after_create hooks + enqueue webhook entry.created (meta.source=inbound)
   → 200/201
 ```
 

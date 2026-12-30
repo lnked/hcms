@@ -98,6 +98,27 @@ final class WebhookRepository
         return $row;
     }
 
+    public function renewLease(int $id, string $token): bool
+    {
+        $now = $this->nowMs();
+        // Advance by at least one millisecond even on the same clock tick.
+        // MySQL reports zero affected rows for an unchanged expiry.
+        $expiry = $now + self::LEASE_SECONDS * self::MILLISECONDS;
+
+        return $this->db->execute(
+            "UPDATE cms_webhook_deliveries
+             SET available_at = CASE WHEN available_at >= :expiry THEN available_at + 1 ELSE :new_expiry END
+             WHERE id = :id AND status = 'pending' AND lease_token = :token AND available_at > :now",
+            [
+                'id' => $id,
+                'token' => $token,
+                'now' => $now,
+                'expiry' => $expiry,
+                'new_expiry' => $expiry,
+            ],
+        ) === 1;
+    }
+
     /**
      * Commit the acknowledgement and successor atomically so later events never
      * see a gap between attempts. An expired owner cannot complete a reclaimed row.

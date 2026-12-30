@@ -225,7 +225,7 @@ POST   /admin/api/backups/cloud/{provider}/test
 
 ## Domain events
 
-Content mutations dispatch via `Cms\Events\EventBus` after the HTTP response. Outbound webhooks are a listener — see [webhooks.md](webhooks.md). Controllers do not call `WebhookDispatcher` directly.
+Content mutations use `Cms\Events\EventBus` to queue outbound [webhooks](webhooks.md) before the HTTP response. Schedule `php cms webhooks:run` regularly via cron to deliver them. The manual Test button sends one synchronous request outside the queue.
 
 ## Admin ACL on entries
 

@@ -43,11 +43,13 @@ final class WebhookQueueTest extends TestCase
             $first->exec((string) file_get_contents($dir . '024_webhook_queue.sql'));
             $first->exec($legacy);
 
+            // Claim and renewal in the same millisecond must still change the MySQL row.
+            $clock = static fn (): float => 1000.0;
             $other = new WebhookDispatcher(
-                new WebhookRepository(new Connection($second)),
+                new WebhookRepository(new Connection($second), $clock),
                 static fn () => self::fail('Concurrent or legacy delivery'),
             );
-            $repo = new WebhookRepository(new Connection($first));
+            $repo = new WebhookRepository(new Connection($first), $clock);
             $worker = new WebhookDispatcher(
                 $repo,
                 static function () use ($other): array {
