@@ -18,6 +18,7 @@ use Cms\Resources\ResourceRepository;
 use Cms\Resources\ResourceService;
 use InvalidArgumentException;
 use PDO;
+use PDOException;
 use RuntimeException;
 use Throwable;
 
@@ -30,6 +31,9 @@ final class QueryEngine
     private readonly PayloadValidator $validator;
 
     private readonly ManyToManySync $manyToMany;
+
+    private const int MAX_WRITE_ATTEMPTS = 3;
+    private const int MYSQL_DEADLOCK = 1213;
 
     public function __construct(
         private readonly Connection $db,
@@ -894,41 +898,57 @@ final class QueryEngine
     ): int {
         $pdo = $this->db->pdo();
         $savepoint = $pdo->inTransaction() ? 'entry_' . bin2hex(random_bytes(8)) : null;
-        if ($savepoint === null) {
-            $pdo->beginTransaction();
-        } else {
-            $pdo->exec('SAVEPOINT ' . $savepoint);
-        }
-
-        try {
-            if ($id === null) {
-                $id = $this->insertRow($table, $data);
-            } else {
-                // Even a relation-only patch needs a current, locked ownership check.
-                $this->assertOwnEntry($this->requireRow($table, $id, true), $options);
-                $this->updateRow($table, $id, $data);
-            }
-            $this->manyToMany->sync($slug, $id, $m2m);
-            $this->mediaRefs?->syncEntry((int) $resource['id'], $id, $table, $fieldMap);
+        for ($attempt = 1;; ++$attempt) {
             if ($savepoint === null) {
-                $pdo->commit();
+                $pdo->beginTransaction();
             } else {
-                $pdo->exec('RELEASE SAVEPOINT ' . $savepoint);
+                $pdo->exec('SAVEPOINT ' . $savepoint);
             }
 
-            return $id;
-        } catch (Throwable $error) {
-            // A deadlock may already have rolled back the whole transaction.
-            if ($pdo->inTransaction()) {
-                if ($savepoint === null) {
-                    $pdo->rollBack();
+            $writing = true;
+            try {
+                if ($id === null) {
+                    $entryId = $this->insertRow($table, $data);
                 } else {
-                    $pdo->exec('ROLLBACK TO SAVEPOINT ' . $savepoint);
+                    // Even a relation-only patch needs a current, locked ownership check.
+                    $this->assertOwnEntry($this->requireRow($table, $id, true), $options);
+                    $this->updateRow($table, $id, $data);
+                    $entryId = $id;
+                }
+                $this->manyToMany->sync($slug, $entryId, $m2m);
+                $this->mediaRefs?->syncEntry((int) $resource['id'], $entryId, $table, $fieldMap);
+                $writing = false;
+                if ($savepoint === null) {
+                    $pdo->commit();
+                } else {
                     $pdo->exec('RELEASE SAVEPOINT ' . $savepoint);
                 }
-            }
 
-            throw $error;
+                return $entryId;
+            } catch (Throwable $error) {
+                // InnoDB may already have rolled back the entire transaction.
+                if ($pdo->inTransaction()) {
+                    if ($savepoint === null) {
+                        $pdo->rollBack();
+                    } else {
+                        $pdo->exec('ROLLBACK TO SAVEPOINT ' . $savepoint);
+                        $pdo->exec('RELEASE SAVEPOINT ' . $savepoint);
+                    }
+                }
+
+                // Never replay caller work or a commit with an uncertain outcome.
+                if (
+                    !$writing
+                    || $savepoint !== null
+                    || $attempt >= self::MAX_WRITE_ATTEMPTS
+                    || !$error instanceof PDOException
+                    || ($error->errorInfo[1] ?? null) !== self::MYSQL_DEADLOCK
+                    || $pdo->getAttribute(PDO::ATTR_DRIVER_NAME) !== 'mysql'
+                    || $pdo->inTransaction()
+                ) {
+                    throw $error;
+                }
+            }
         }
     }
 

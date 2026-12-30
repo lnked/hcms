@@ -61,9 +61,19 @@ final class AtomicEntryWriteTest extends TestCase
             PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
         ]) extends PDO {
             public ?string $mediaTable = null;
+            public int $deadlocksRemaining = 0;
 
             public function prepare(string $query, array $options = []): PDOStatement|false
             {
+                if ($this->deadlocksRemaining > 0 && str_starts_with($query, 'INSERT INTO cms_media_refs')) {
+                    // InnoDB rolls the victim back before reporting the deadlock.
+                    --$this->deadlocksRemaining;
+                    $this->rollBack();
+                    $error = new PDOException('Deadlock found');
+                    $error->errorInfo = ['40001', 1213, $error->getMessage()];
+
+                    throw $error;
+                }
                 if ($this->mediaTable !== null) {
                     $query = str_replace('FROM cms_media ', 'FROM ' . $this->mediaTable . ' ', $query);
                 }
@@ -127,6 +137,41 @@ final class AtomicEntryWriteTest extends TestCase
             'title' => 'new', 'tags' => [4], 'authors' => [], 'cover' => 2,
         ]));
         $this->assertOriginalState();
+    }
+
+    public function testDeadlockRetriesWholeCreateAndPatch(): void
+    {
+        $this->pdo->deadlocksRemaining = 1;
+        $entry = $this->engine->create($this->slug, ['title' => 'new', 'cover' => 1, 'tags' => [4]]);
+        self::assertSame(0, $this->pdo->deadlocksRemaining);
+        self::assertSame(2, $this->pdo->query("SELECT COUNT(*) FROM $this->table")->fetchColumn());
+        self::assertSame([4], $entry['tags']);
+
+        $this->pdo->deadlocksRemaining = 1;
+        $entry = $this->engine->patch($this->slug, $entry['id'], ['title' => 'updated', 'tags' => [5], 'cover' => 3]);
+        self::assertSame(0, $this->pdo->deadlocksRemaining);
+        self::assertSame('updated', $entry['title']);
+        self::assertSame([5], $entry['tags']);
+        self::assertSame(3, $this->pdo->query('SELECT media_id FROM cms_media_refs WHERE entry_id = ' . $entry['id'])->fetchColumn());
+    }
+
+    public function testDeadlockRetriesAreBoundedAndNeverReplayCallerTransaction(): void
+    {
+        foreach ([false, true] as $external) {
+            if ($external) {
+                $this->pdo->beginTransaction();
+            }
+            $this->pdo->deadlocksRemaining = 4;
+            try {
+                $this->engine->patch($this->slug, 1, ['tags' => [4]]);
+                self::fail('Expected deadlock');
+            } catch (PDOException $e) {
+                self::assertSame(1213, $e->errorInfo[1]);
+            }
+            self::assertSame($external ? 3 : 1, $this->pdo->deadlocksRemaining);
+            self::assertFalse($this->pdo->inTransaction());
+            $this->assertOriginalState();
+        }
     }
 
     public function testCallerRetainsItsTransactionOnErrorAndSuccess(): void
