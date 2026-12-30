@@ -26,6 +26,8 @@ use Cms\Uptime\UptimeIncidentRepository;
 use Cms\Uptime\UptimeProbeService;
 use Cms\Uptime\UptimeSettings;
 use Cms\Uptime\UptimeTargetRepository;
+use Cms\Webhooks\WebhookDispatcher;
+use Cms\Webhooks\WebhookRepository;
 
 $root = __DIR__;
 require $root . '/vendor/autoload.php';
@@ -48,6 +50,7 @@ try {
         'status' => cliStatus($paths, $config, $installed),
         'cache:clear' => cliCacheClear($paths),
         'migrate' => cliMigrate($paths, $config, $installed, $options),
+        'webhooks:run' => cliWebhooksRun($config, $installed, $options),
         'uptime:check' => cliUptimeCheck($paths, $config, $installed),
         'backup:create' => cliBackupCreate($paths, $config, $installed, $options),
         'backup:list' => cliBackupList($paths, $config, $installed),
@@ -94,6 +97,7 @@ Usage:
   php cms migrate [--resource=ID]
   php cms cache:clear
   php cms uptime:check
+  php cms webhooks:run [--limit=N]
   php cms backup:create [--push=google,yandex,dropbox,sftp]
   php cms backup:list
   php cms backup:restore --id=data-... --confirm
@@ -187,6 +191,20 @@ function cliDb(Config $config): Connection
         'password' => $config->dbPassword,
         'charset' => $config->dbCharset,
     ]);
+}
+
+/** @param array<string, string|bool> $options */
+function cliWebhooksRun(Config $config, bool $installed, array $options): void
+{
+    if (!$installed || $config->dbName === '') {
+        throw new RuntimeException('CMS is not installed');
+    }
+    $limit = $options['limit'] ?? (string) WebhookDispatcher::DEFAULT_LIMIT;
+    if (!is_string($limit) || !ctype_digit($limit) || (int) $limit < 1) {
+        throw new InvalidArgumentException('Expected --limit=N with N > 0');
+    }
+    $dispatcher = new WebhookDispatcher(new WebhookRepository(cliDb($config)));
+    echo 'Processed webhook attempts: ' . $dispatcher->runDue((int) $limit) . PHP_EOL;
 }
 
 function cliUptimeCheck(Paths $paths, Config $config, bool $installed): void

@@ -9,8 +9,137 @@ use RuntimeException;
 
 final class WebhookRepository
 {
-    public function __construct(private readonly Connection $db)
+    private const MILLISECONDS = 1000;
+    private const TOKEN_BYTES = 16;
+    private const LEASE_SECONDS = 30;
+
+    /** @var \Closure(): float */
+    private readonly \Closure $clock;
+
+    /** @param (\Closure(): float)|null $clock */
+    public function __construct(private readonly Connection $db, ?\Closure $clock = null)
     {
+        $this->clock = $clock ?? static fn (): float => microtime(true);
+    }
+
+    private function nowMs(): int
+    {
+        return (int) ceil(($this->clock)() * self::MILLISECONDS);
+    }
+
+    /**
+     * One statement commits every matching subscription together. A NULL first_delivery_id
+     * means that this row's own id determines the event's position in the queue.
+     *
+     * @param array<int, string> $targets Webhook id => destination fingerprint.
+     * @param array<string, mixed> $payload
+     */
+    public function enqueue(array $targets, string $event, array $payload, string $objectKey): void
+    {
+        $eventId = bin2hex(random_bytes(self::TOKEN_BYTES));
+        $json = json_encode($payload, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        $now = $this->nowMs();
+        $created = date('Y-m-d H:i:s');
+        $rows = [];
+        $params = [];
+        foreach ($targets as $id => $hash) {
+            $rows[] = '(?, ?, ?, ?, ?, ?, ?, ?, 1)';
+            array_push($params, $id, $event, $json, $eventId, $objectKey, $now, $hash, $created);
+        }
+        $this->db->execute(
+            'INSERT INTO cms_webhook_deliveries
+                (webhook_id, event, payload, event_id, object_key, available_at, target_hash, created_at, attempt)
+             VALUES ' . implode(',', $rows),
+            $params,
+        );
+    }
+
+    /**
+     * available_at is the earliest start time, or the expiry while leased (Unix ms).
+     * A previous token means the attempt may already have reached the recipient.
+     *
+     * @return array<string, mixed>|null
+     */
+    public function claimDue(): ?array
+    {
+        $now = $this->nowMs();
+        $row = $this->db->selectOne(
+            "SELECT d.* FROM cms_webhook_deliveries d
+             WHERE d.status = 'pending' AND d.available_at <= :now
+               AND NOT EXISTS (
+                   SELECT 1 FROM cms_webhook_deliveries earlier
+                   WHERE earlier.webhook_id = d.webhook_id AND earlier.object_key = d.object_key
+                     AND earlier.status = 'pending'
+                     AND COALESCE(earlier.first_delivery_id, earlier.id) < COALESCE(d.first_delivery_id, d.id)
+               )
+             ORDER BY d.available_at, d.id LIMIT 1",
+            ['now' => $now],
+        );
+        if ($row === null) {
+            return null;
+        }
+        $token = bin2hex(random_bytes(self::TOKEN_BYTES));
+        $changed = $this->db->execute(
+            "UPDATE cms_webhook_deliveries SET lease_token = :token, available_at = :expires
+             WHERE id = :id AND status = 'pending' AND available_at = :observed",
+            [
+                'id' => $row['id'],
+                'observed' => $row['available_at'],
+                'expires' => $now + self::LEASE_SECONDS * self::MILLISECONDS,
+                'token' => $token,
+            ],
+        );
+        if ($changed === 0) {
+            return null;
+        }
+        $row['interrupted'] = $row['lease_token'] !== null;
+        $row['lease_token'] = $token;
+
+        return $row;
+    }
+
+    /**
+     * Commit the acknowledgement and successor atomically so later events never
+     * see a gap between attempts. An expired owner cannot complete a reclaimed row.
+     *
+     * @param array<string, mixed> $job
+     * @param array{response_code: ?int, duration_ms: ?int, status: string, error_message: ?string} $result
+     */
+    public function finishAttempt(array $job, array $result, ?int $retryAfterSeconds): void
+    {
+        $pdo = $this->db->pdo();
+        $pdo->beginTransaction();
+        try {
+            $changed = $this->db->execute(
+                "UPDATE cms_webhook_deliveries
+                 SET response_code = :response_code, duration_ms = :duration_ms, status = :status,
+                     error_message = :error_message, lease_token = NULL, available_at = NULL
+                 WHERE id = :id AND status = 'pending' AND lease_token = :token",
+                [...$result, 'id' => $job['id'], 'token' => $job['lease_token']],
+            );
+            if ($changed === 1 && $retryAfterSeconds !== null) {
+                $this->db->execute(
+                    'INSERT INTO cms_webhook_deliveries
+                        (webhook_id, event, payload, attempt, event_id, object_key, first_delivery_id,
+                         target_hash, available_at, created_at)
+                     SELECT webhook_id, event, payload, attempt + 1, event_id, object_key, COALESCE(first_delivery_id, id),
+                            target_hash, :due, :created
+                     FROM cms_webhook_deliveries WHERE id = :id',
+                    [
+                        'due' => $this->nowMs() + $retryAfterSeconds * self::MILLISECONDS,
+                        'created' => date('Y-m-d H:i:s'),
+                        'id' => $job['id'],
+                    ],
+                );
+            }
+            $pdo->commit();
+        } catch (\Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+
+            throw $e;
+        }
     }
 
     /**

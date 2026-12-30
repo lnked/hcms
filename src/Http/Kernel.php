@@ -646,11 +646,7 @@ final class Kernel
             $webhookRepo = new WebhookRepository($this->db);
             $webhookDispatcher = new WebhookDispatcher($webhookRepo);
             $eventBus = new EventBus();
-            $eventBus->listen(
-                static function (string $event, array $payload, ?int $resourceId) use ($webhookDispatcher): void {
-                    $webhookDispatcher->dispatch($event, $payload, $resourceId);
-                },
-            );
+            $eventBus->listenBeforeResponse($webhookDispatcher->dispatch(...));
             $resources = new ResourceController($resourceService, $audit, $migrationService, $eventBus, $this->userAcl);
 
             $resourceApiService = new ResourceApiService(
