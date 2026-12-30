@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Cms\Media;
 
+use Cms\Core\RequirementsChecker;
 use InvalidArgumentException;
 use RuntimeException;
 
@@ -157,6 +158,7 @@ final class ImageProcessor
 
     public function assertEncodeAvailable(string $mime): void
     {
+        $this->assertAvailable();
         $this->codec($mime, false);
     }
 
@@ -180,9 +182,9 @@ final class ImageProcessor
 
     private function assertAvailable(): void
     {
-        // Without GD every call below would die with "undefined function"; say why instead.
-        if (!\function_exists('imagecreatetruecolor')) {
-            throw new InvalidArgumentException('PHP extension gd is required for image transforms');
+        $missing = RequirementsChecker::missingGdFunction();
+        if ($missing !== null) {
+            throw new InvalidArgumentException('PHP extension gd requires ' . $missing . ' for image transforms');
         }
     }
 

@@ -21,6 +21,34 @@ final class RequirementsChecker
             && \function_exists('curl_exec') && \function_exists('curl_getinfo');
     }
 
+    /**
+     * Common operations used by ImageProcessor, independent of the source codec.
+     * Palette conversion is optional. PHP releases GdImage objects automatically.
+     */
+    public static function missingGdFunction(): ?string
+    {
+        foreach ([
+            'imagecreatetruecolor', 'getimagesize', 'imagesx', 'imagesy',
+            'imagealphablending', 'imagesavealpha', 'imagecolorallocatealpha', 'imagefilledrectangle',
+            'imagecopy', 'imagecopyresampled', 'imagerotate', 'imageflip',
+            'ob_start', 'ob_get_clean',
+        ] as $function) {
+            if (!\function_exists($function)) {
+                return $function;
+            }
+        }
+
+        return null;
+    }
+
+    /** Storage formats must also be readable when generating new variants. */
+    public static function supportsImageFormat(string $format): bool
+    {
+        return self::missingGdFunction() === null
+            && \function_exists('image' . $format)
+            && \function_exists('imagecreatefrom' . $format);
+    }
+
     public static function hasClass(string $class): bool
     {
         // PHP 8.3 can leave a disabled internal class registered without usable methods.
@@ -60,7 +88,8 @@ final class RequirementsChecker
             }
         }
 
-        return self::evaluate([
+        $missingGd = self::missingGdFunction();
+        $report = self::evaluate([
             'php' => PHP_VERSION,
             'pdo_mysql' => \extension_loaded('pdo_mysql') && self::hasClass(\PDO::class),
             'json' => \function_exists('json_encode') && \function_exists('json_decode'),
@@ -69,11 +98,16 @@ final class RequirementsChecker
             'curl' => self::hasCurl(),
             'streams' => (bool) \ini_get('allow_url_fopen') && \in_array('https', stream_get_wrappers(), true),
             'unwritable' => $unwritable,
-            'gd' => \function_exists('imagecreatetruecolor'),
+            'gd' => $missingGd === null,
             'fileinfo' => self::hasClass(\finfo::class),
-            'avif' => \function_exists('imageavif'),
-            'webp' => \function_exists('imagewebp'),
+            'avif' => self::supportsImageFormat('avif'),
+            'webp' => self::supportsImageFormat('webp'),
         ]);
+        if ($missingGd !== null) {
+            $report['details']['gd']['actual'] = 'Missing PHP function: ' . $missingGd;
+        }
+
+        return $report;
     }
 
     /**
@@ -93,10 +127,10 @@ final class RequirementsChecker
             'zip' => ['ZipArchive', $env['zip'], 'php8.3-zip', 'php-pecl-zip', 'php83-zip', 'Enable zip (php.ini: extension=zip) and ZipArchive.'],
             'http' => ['HTTPS downloads', $env['curl'] || $env['streams'], 'php8.3-curl', 'php-common', 'php83-curl', 'Enable cURL including curl_exec, or OpenSSL and allow_url_fopen=On in php.ini.'],
             'writable' => ['Writable directories', $paths === [], '', '', '', 'Check that the listed paths are directories. Grant PHP write and traversal rights and check open_basedir.'],
-            'gd' => ['GD', $env['gd'], 'php8.3-gd', 'php-gd', 'php83-gd', 'Enable GD (php.ini: extension=gd).', 'Image resize, crop and optimization are disabled.'],
+            'gd' => ['GD', $env['gd'], 'php8.3-gd', 'php-gd', 'php83-gd', 'Enable GD (php.ini: extension=gd) and remove the missing function from disable_functions.', 'Image resize, crop and optimization are disabled.'],
             'fileinfo' => ['Fileinfo', $env['fileinfo'], 'php8.3-common', 'php-common', 'php83-fileinfo', 'Enable fileinfo and the finfo class.', 'Media uploads are disabled because MIME types cannot be verified.'],
-            'avif' => ['AVIF', $env['gd'] && $env['avif'], 'php8.3-gd', 'php-gd', 'php83-gd', 'Use GD built with libavif.', 'AVIF encoding is disabled.'],
-            'webp' => ['WebP', $env['gd'] && $env['webp'], 'php8.3-gd', 'php-gd', 'php83-gd', 'Use GD built with libwebp.', 'WebP encoding is disabled.'],
+            'avif' => ['AVIF', $env['gd'] && $env['avif'], 'php8.3-gd', 'php-gd', 'php83-gd', 'Enable AVIF reading and writing in GD with libavif.', 'AVIF encoding is disabled.'],
+            'webp' => ['WebP', $env['gd'] && $env['webp'], 'php8.3-gd', 'php-gd', 'php83-gd', 'Enable WebP reading and writing in GD with libwebp.', 'WebP encoding is disabled.'],
         ];
         $checks = $details = [];
         $actual = [

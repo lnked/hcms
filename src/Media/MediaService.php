@@ -880,7 +880,7 @@ HTACCESS;
 
         $width = null;
         $height = null;
-        if (str_starts_with($mime, 'image/')) {
+        if (str_starts_with($mime, 'image/') && \function_exists('getimagesize')) {
             $info = @getimagesize($absolute);
             if (\is_array($info)) {
                 $width = $info[0];
@@ -1035,10 +1035,10 @@ HTACCESS;
     public static function encodeCapabilities(): array
     {
         return [
-            'webp' => \function_exists('imagewebp'),
-            'avif' => \function_exists('imageavif'),
-            'jpeg' => \function_exists('imagejpeg'),
-            'png' => \function_exists('imagepng'),
+            'webp' => RequirementsChecker::supportsImageFormat('webp'),
+            'avif' => RequirementsChecker::supportsImageFormat('avif'),
+            'jpeg' => RequirementsChecker::supportsImageFormat('jpeg'),
+            'png' => RequirementsChecker::supportsImageFormat('png'),
         ];
     }
 

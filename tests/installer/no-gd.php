@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Cms\Core\Paths;
+use Cms\Core\RequirementsChecker;
 use Cms\Database\Connection;
 use Cms\Media\MediaService;
 
@@ -35,4 +36,13 @@ try {
         throw new RuntimeException('Lost existing variant on GD failure', 0, $e);
     }
 }
-echo "variant preserved ($format) OK\n";
+$details = RequirementsChecker::check($root)['details'];
+$capabilities = MediaService::encodeCapabilities();
+if (isset($argv[3]) && ($details['gd']['ok'] || in_array(true, $capabilities, true))) {
+    throw new RuntimeException('Unavailable transforms advertised despite disabled ' . $argv[3]);
+}
+if (($capabilities[$format] ?? false) || $details['avif']['ok'] !== $capabilities['avif']
+    || $details['webp']['ok'] !== $capabilities['webp']) {
+    throw new RuntimeException('Installer and API must agree on usable codecs');
+}
+echo 'variant preserved and capabilities verified (' . ini_get('disable_functions') . ") OK\n";

@@ -55,7 +55,6 @@ if [ "$target" = full ] || [ "$target" = local ]; then
     start_server -d disable_functions=json_encode
     probe no-json
     touch "$root/.installer-fixture"
-    php -d disable_functions=imagecreatetruecolor tests/installer/no-gd.php "$root"
     for format in png jpeg gif webp avif; do
         if php -r '
             $write = "image" . $argv[1];
@@ -68,6 +67,11 @@ if [ "$target" = full ] || [ "$target" = local ]; then
             echo "Missing $format codec" >&2
             exit 1
         fi
+    done
+    for operation in imagecreatetruecolor imagecopyresampled imagecopy imageflip imagerotate \
+        imagealphablending imagesavealpha imagecolorallocatealpha imagefilledrectangle \
+        imagesx imagesy getimagesize ob_start ob_get_clean; do
+        php -d disable_functions="$operation" tests/installer/no-gd.php "$root" png "$operation"
     done
     mkdir -p "$root/public"
     touch "$root/public/index.php"
