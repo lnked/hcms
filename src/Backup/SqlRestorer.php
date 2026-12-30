@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Cms\Backup;
 
 use Cms\Database\Connection;
+use Cms\Database\PendingMigrations;
+use PDOException;
 use RuntimeException;
 
 final class SqlRestorer
@@ -23,14 +25,30 @@ final class SqlRestorer
             throw new RuntimeException('Empty SQL dump: ' . $path);
         }
 
-        $pdo = $this->db->pdo();
-        $pdo->exec('SET FOREIGN_KEY_CHECKS=0');
-        try {
-            foreach ($this->splitStatements($sql) as $statement) {
-                $pdo->exec($statement);
+        PendingMigrations::withLock($this->db, function () use ($sql): void {
+            $this->invalidateCheck();
+            $pdo = $this->db->pdo();
+            $pdo->exec('SET FOREIGN_KEY_CHECKS=0');
+            try {
+                foreach ($this->splitStatements($sql) as $statement) {
+                    $pdo->exec($statement);
+                }
+            } finally {
+                $pdo->exec('SET FOREIGN_KEY_CHECKS=1');
+                $this->invalidateCheck();
             }
-        } finally {
-            $pdo->exec('SET FOREIGN_KEY_CHECKS=1');
+        });
+    }
+
+    private function invalidateCheck(): void
+    {
+        try {
+            $this->db->execute('DELETE FROM cms_settings WHERE `key` = ?', [PendingMigrations::CHECKED]);
+        } catch (PDOException $e) {
+            // A restore can start or fail between DROP TABLE and CREATE TABLE.
+            if ($e->getCode() !== '42S02') {
+                throw $e;
+            }
         }
     }
 

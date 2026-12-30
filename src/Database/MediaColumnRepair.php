@@ -21,8 +21,15 @@ use Throwable;
  */
 final class MediaColumnRepair
 {
+    private bool $failed = false;
+
     public function __construct(private readonly Connection $db)
     {
+    }
+
+    public function failed(): bool
+    {
+        return $this->failed;
     }
 
     /**
@@ -30,6 +37,7 @@ final class MediaColumnRepair
      */
     public function run(): array
     {
+        $this->failed = false;
         $repaired = [];
         foreach ($this->legacyColumns() as [$table, $column]) {
             try {
@@ -40,7 +48,7 @@ final class MediaColumnRepair
             } catch (Throwable) {
                 // A column holding something other than ids or JSON cannot be cast;
                 // leave it for the schema screen instead of blocking every request.
-                continue;
+                $this->failed = true;
             }
         }
 

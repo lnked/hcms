@@ -6,26 +6,133 @@ namespace Cms\Database;
 
 use Cms\Core\Paths;
 use Cms\Core\Settings;
+use Cms\Core\Version;
 use Cms\Media\MediaRefService;
+use RuntimeException;
 use Throwable;
 
 final class PendingMigrations
 {
+    public const CHECKED = 'db.boot_checked';
+
+    // Bump when editing an existing SQL file or a repair. New file names invalidate automatically.
+    private const CHECK_REVISION = 1;
+    private const LOCK_TIMEOUT_SECONDS = 30;
+    private const MIGRATIONS = 'db.migrations';
+    private const MEDIA_COLUMNS = 'db.media_columns_json';
+    private const MEDIA_REFS = 'db.media_refs_backfill';
+    private const STATE_KEYS = [self::MIGRATIONS, self::MEDIA_COLUMNS, self::MEDIA_REFS, self::CHECKED];
+
+    /** @param list<string> $keys */
+    public static function boot(Connection $db, Paths $paths, Settings $settings, array $keys): void
+    {
+        $keys = array_merge($keys, self::STATE_KEYS);
+        $settings->preload($keys);
+        $files = self::files($paths);
+        if (self::current($settings, $files, self::version($paths, $files))) {
+            return;
+        }
+
+        self::check($db, $paths, $settings, $keys, false);
+    }
+
+    // Explicit diagnostics and both update paths must run repairs even for a current installation.
     public static function apply(Connection $db, Paths $paths, Settings $settings): void
     {
-        $appliedRaw = $settings->get('db.migrations');
+        self::check($db, $paths, $settings, self::STATE_KEYS, true);
+    }
+
+    /** @param list<string> $keys */
+    private static function check(Connection $db, Paths $paths, Settings $settings, array $keys, bool $force): void
+    {
+        self::withLock($db, static function () use ($db, $paths, $settings, $keys, $force): void {
+            // Another startup or a restore can change both the journal and security settings while we wait.
+            $settings->preload($keys);
+            $files = self::files($paths);
+            $version = self::version($paths, $files);
+            if (!$force && self::current($settings, $files, $version)) {
+                return;
+            }
+
+            if ($settings->get(self::CHECKED) !== null) {
+                $settings->set(self::CHECKED, null);
+            }
+            self::migrate($db, $settings, $files);
+            if ($settings->get(self::MEDIA_COLUMNS) !== null && $settings->get(self::MEDIA_REFS) !== null) {
+                $settings->set(self::CHECKED, $version);
+            }
+        });
+    }
+
+    /** @return list<string> */
+    private static function files(Paths $paths): array
+    {
+        $files = glob($paths->migrations() . '/*.sql', GLOB_ERR);
+        if (!$files) {
+            throw new RuntimeException('Migration files not found');
+        }
+
+        return $files;
+    }
+
+    /** @param list<string> $files */
+    private static function version(Paths $paths, array $files): string
+    {
+        $installation = file_get_contents($paths->installedLock());
+        if ($installation === false) {
+            throw new RuntimeException('Cannot read installation lock');
+        }
+
+        return hash('sha256', serialize([
+            $paths->root, $installation, Version::current(), self::CHECK_REVISION, array_map('basename', $files),
+        ]));
+    }
+
+    /** @param list<string> $files */
+    private static function current(Settings $settings, array $files, string $version): bool
+    {
+        $applied = $settings->get(self::MIGRATIONS);
+
+        return $settings->get(self::CHECKED) === $version
+            && \is_array($applied)
+            && array_diff(array_map('basename', $files), $applied) === []
+            && $settings->get(self::MEDIA_COLUMNS) !== null
+            && $settings->get(self::MEDIA_REFS) !== null;
+    }
+
+    /** @param callable():void $operation */
+    public static function withLock(Connection $db, callable $operation): void
+    {
+        $database = $db->selectOne('SELECT DATABASE() AS name');
+        $name = hash('sha256', 'hcms:' . ($database['name'] ?? ''));
+        $row = $db->selectOne('SELECT GET_LOCK(?, ?) AS acquired', [$name, self::LOCK_TIMEOUT_SECONDS]);
+        if ((int) ($row['acquired'] ?? 0) !== 1) {
+            throw new RuntimeException('Cannot acquire the database migration lock');
+        }
+
+        try {
+            $operation();
+        } finally {
+            $db->selectOne('SELECT RELEASE_LOCK(?)', [$name]);
+        }
+    }
+
+    /** @param list<string> $files */
+    private static function migrate(Connection $db, Settings $settings, array $files): void
+    {
+        $appliedRaw = $settings->get(self::MIGRATIONS);
         /** @var list<string> $applied */
         $applied = \is_array($appliedRaw) ? array_values(array_map('strval', $appliedRaw)) : [];
-        $dir = $paths->migrations();
-        $files = glob($dir . '/*.sql') ?: [];
-        sort($files);
         $changed = false;
         foreach ($files as $file) {
             $name = basename($file);
             if (\in_array($name, $applied, true)) {
                 continue;
             }
-            $sql = (string) file_get_contents($file);
+            $sql = file_get_contents($file);
+            if ($sql === false || trim($sql) === '') {
+                throw new RuntimeException('Cannot read migration: ' . $name);
+            }
             foreach (explode(';', $sql) as $raw) {
                 $statement = self::stripLeadingSqlComments(trim($raw));
                 if ($statement === '') {
@@ -45,7 +152,7 @@ final class PendingMigrations
             $changed = true;
         }
         if ($changed) {
-            $settings->set('db.migrations', $applied);
+            $settings->set(self::MIGRATIONS, $applied);
         }
 
         // Outside .sql on purpose: update runs PendingMigrations from a stale
@@ -82,59 +189,29 @@ final class PendingMigrations
 
     public static function ensureAclEnabledColumn(Connection $db): void
     {
-        $row = $db->selectOne(
-            "SELECT COUNT(*) AS c FROM information_schema.COLUMNS
-             WHERE TABLE_SCHEMA = DATABASE()
-               AND TABLE_NAME = 'cms_users'
-               AND COLUMN_NAME = 'acl_enabled'",
+        self::ensureColumn(
+            $db,
+            'cms_users',
+            'acl_enabled',
+            'ALTER TABLE cms_users ADD COLUMN acl_enabled TINYINT(1) NOT NULL DEFAULT 0 AFTER role',
         );
-        if ($row !== null && (int) $row['c'] > 0) {
-            return;
-        }
-
-        try {
-            $db->execRaw(
-                'ALTER TABLE cms_users ADD COLUMN acl_enabled TINYINT(1) NOT NULL DEFAULT 0 AFTER role',
-            );
-        } catch (Throwable $e) {
-            if (!self::isIgnorableMigrationError(
-                'ALTER TABLE cms_users ADD COLUMN acl_enabled TINYINT(1) NOT NULL DEFAULT 0 AFTER role',
-                $e,
-            )) {
-                throw $e;
-            }
-        }
     }
 
     public static function ensureMediaUploadedByColumn(Connection $db): void
     {
-        $row = $db->selectOne(
-            "SELECT COUNT(*) AS c FROM information_schema.COLUMNS
-             WHERE TABLE_SCHEMA = DATABASE()
-               AND TABLE_NAME = 'cms_media'
-               AND COLUMN_NAME = 'uploaded_by'",
+        self::ensureColumn(
+            $db,
+            'cms_media',
+            'uploaded_by',
+            'ALTER TABLE cms_media ADD COLUMN uploaded_by BIGINT UNSIGNED NULL AFTER created_at',
         );
-        if ($row !== null && (int) $row['c'] > 0) {
-            return;
-        }
-
-        try {
-            $db->execRaw(
-                'ALTER TABLE cms_media ADD COLUMN uploaded_by BIGINT UNSIGNED NULL AFTER created_at',
-            );
-        } catch (Throwable $e) {
-            if (!self::isIgnorableMigrationError(
-                'ALTER TABLE cms_media ADD COLUMN uploaded_by BIGINT UNSIGNED NULL AFTER created_at',
-                $e,
-            )) {
-                throw $e;
-            }
-        }
-
-        try {
+        $index = $db->selectOne(
+            "SELECT 1 FROM information_schema.STATISTICS
+             WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'cms_media'
+               AND INDEX_NAME = 'idx_cms_media_uploaded_by' LIMIT 1",
+        );
+        if ($index === null) {
             $db->execRaw('ALTER TABLE cms_media ADD KEY idx_cms_media_uploaded_by (uploaded_by)');
-        } catch (Throwable) {
-            // Index may already exist from 014.sql
         }
     }
 
@@ -218,17 +295,21 @@ final class PendingMigrations
      */
     private static function repairMediaColumns(Connection $db, Settings $settings): void
     {
-        $marker = 'db.media_columns_json';
+        $marker = self::MEDIA_COLUMNS;
         if ($settings->get($marker) !== null) {
             return;
         }
 
-        $settings->set($marker, (new MediaColumnRepair($db))->run());
+        $repair = new MediaColumnRepair($db);
+        $repaired = $repair->run();
+        if (!$repair->failed()) {
+            $settings->set($marker, $repaired);
+        }
     }
 
     private static function backfillMediaRefs(Connection $db, Settings $settings): void
     {
-        $marker = 'db.media_refs_backfill';
+        $marker = self::MEDIA_REFS;
         if ($settings->get($marker) !== null) {
             return;
         }

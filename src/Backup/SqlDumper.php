@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Cms\Backup;
 
 use Cms\Database\Connection;
+use Cms\Database\PendingMigrations;
 use RuntimeException;
 
 final class SqlDumper
@@ -89,7 +90,12 @@ final class SqlDumper
         fwrite($fh, $ddl . ";\n\n");
 
         $pdo = $this->db->pdo();
-        $stmt = $pdo->query('SELECT * FROM `' . $table . '`');
+        $sql = 'SELECT * FROM `' . $table . '`';
+        if ($table === 'cms_settings') {
+            // A restore interrupted after this INSERT must not resurrect a completed schema check.
+            $sql .= ' WHERE `key` <> ' . $pdo->quote(PendingMigrations::CHECKED);
+        }
+        $stmt = $pdo->query($sql);
         if ($stmt === false) {
             throw new RuntimeException('SELECT failed: ' . $table);
         }
