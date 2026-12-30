@@ -48,6 +48,26 @@ describe('LoginPage', () => {
     getToken.mockReturnValue(null)
   })
 
+  it('shows and hides the password without changing it or submitting the form', async () => {
+    const user = userEvent.setup()
+    renderLogin()
+
+    const password = screen.getByLabelText('Password')
+    expect(password).toHaveAttribute('type', 'password')
+    expect(password).toHaveAttribute('autocomplete', 'current-password')
+    await user.type(screen.getByLabelText('Email'), 'admin@example.com')
+    await user.type(password, 'secret12')
+
+    await user.click(screen.getByRole('button', { name: 'Show password' }))
+    expect(password).toHaveAttribute('type', 'text')
+    expect(password).toHaveValue('secret12')
+    expect(screen.getByRole('button', { name: 'Hide password' })).toHaveFocus()
+    await user.keyboard('{Enter}')
+    expect(password).toHaveAttribute('type', 'password')
+    expect(password).toHaveValue('secret12')
+    expect(api.mock.calls.map(([path]) => path)).not.toContain('/admin/api/auth/login')
+  })
+
   it('submits credentials and stores token', async () => {
     const user = userEvent.setup()
     renderLogin()

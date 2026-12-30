@@ -1,6 +1,19 @@
 {
   "releases": [
     {
+      "version": "0.62.25",
+      "date": "2026-12-30",
+      "channel": "stable",
+      "title": "Password visibility on the sign-in form",
+      "changes": [
+        {
+          "type": "added",
+          "area": "admin",
+          "text": "Show or hide the password on the sign-in form without submitting it."
+        }
+      ]
+    },
+    {
       "version": "0.62.24",
       "date": "2026-09-27",
       "channel": "stable",

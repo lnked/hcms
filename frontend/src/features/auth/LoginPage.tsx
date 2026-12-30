@@ -3,6 +3,7 @@ import { clsx } from 'clsx'
 import { useEffect, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { LanguageSelect } from '@/components/LanguageSelect'
+import { PasswordField } from '@/components/PasswordField'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -175,16 +176,14 @@ export function LoginPage() {
                     required={!telegramPayload}
                   />
                 </div>
-                <div className={styles.field}>
-                  <Label htmlFor="password">{t('common.password')}</Label>
-                  <Input
-                    id="password"
-                    type="password"
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    required={!telegramPayload}
-                  />
-                </div>
+                <PasswordField
+                  id="password"
+                  label={t('common.password')}
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={setPassword}
+                  required
+                />
               </>
             ) : null}
             {needTotp ? (
