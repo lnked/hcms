@@ -132,6 +132,17 @@ use Throwable;
 
 final class Kernel
 {
+    private const SYSTEM_PATHS = [
+        '/admin/api/health',
+        '/admin/api/settings/locale',
+        '/api/docs',
+        '/api/openapi.json',
+        '/api/graphql',
+        '/api/v1/docs',
+        '/api/v1/openapi.json',
+        '/api/v1/graphql',
+    ];
+
     private ?UserAclGuard $userAcl = null;
 
     private function __construct(
@@ -399,12 +410,7 @@ final class Kernel
         if (
             $this->apiLogs !== null
             && str_starts_with($request->path, '/api/')
-            && $request->path !== '/api/docs'
-            && $request->path !== '/api/openapi.json'
-            && $request->path !== '/api/graphql'
-            && $request->path !== '/api/v1/docs'
-            && $request->path !== '/api/v1/openapi.json'
-            && $request->path !== '/api/v1/graphql'
+            && !$this->isSystemPath($request->path)
         ) {
             $durationMs = (int) ((hrtime(true) - $started) / 1_000_000);
             $tokenId = $auth instanceof AuthContext && !$auth->isAdmin() ? $auth->tokenId() : null;
@@ -1094,18 +1100,14 @@ final class Kernel
         return new Response($response->status, $response->body, $headers);
     }
 
+    private function isSystemPath(string $path): bool
+    {
+        return \in_array($path, self::SYSTEM_PATHS, true);
+    }
+
     private function shouldRateLimit(string $path): bool
     {
-        if (
-            $path === '/admin/api/health'
-            || $path === '/admin/api/settings/locale'
-            || $path === '/api/docs'
-            || $path === '/api/openapi.json'
-            || $path === '/api/graphql'
-        ) {
-            return false;
-        }
-        if ($path === '/api/v1/docs' || $path === '/api/v1/openapi.json' || $path === '/api/v1/graphql') {
+        if ($this->isSystemPath($path)) {
             return false;
         }
 
