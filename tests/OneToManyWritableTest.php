@@ -8,6 +8,8 @@ use Cms\Audit\AuditLogger;
 use Cms\Auth\AuthContext;
 use Cms\Core\Config;
 use Cms\Core\Env;
+use Cms\Core\FileCache;
+use Cms\Core\MetadataCache;
 use Cms\Database\Connection;
 use Cms\Fields\FieldRepository;
 use Cms\Fields\FieldService;
@@ -103,6 +105,29 @@ final class OneToManyWritableTest extends TestCase
         $updated = $this->controller->update($patch, $this->auth, $field['id']);
         $this->assertSame(200, $updated->status, $updated->body);
         $this->assertFalse(json_decode($this->fields->find($field['id'])['spec_json'], true)['writable']);
+    }
+
+    public function testCachedInputsKeepEmptyPropertiesAsObjects(): void
+    {
+        $this->fields->create([
+            'content_type_id' => 1, 'name' => 'children', 'type' => 'relation', 'sort_order' => 0,
+            'spec' => ['config' => self::CHILDREN['config'], 'required' => true],
+        ]);
+        $fresh = $this->generator->generate();
+        $directory = sys_get_temp_dir() . '/hcms-openapi-' . bin2hex(random_bytes(8));
+        $metadata = new MetadataCache(new FileCache($directory));
+        try {
+            $metadata->setOpenApi($fresh);
+            $cached = (new OpenApiGenerator(Config::fromEnv(new Env()), metadata: $metadata))->generate();
+            foreach (['PostsInput', 'PostsEditInput'] as $name) {
+                $schema = $fresh['components']['schemas'][$name];
+                $this->assertSame('{}', json_encode($schema['properties']));
+                $this->assertSame(json_encode($schema), json_encode($cached['components']['schemas'][$name]));
+            }
+        } finally {
+            $metadata->invalidate();
+            rmdir($directory);
+        }
     }
 
     public function testLegacySpecsAreReadOnlyWithoutResaving(): void

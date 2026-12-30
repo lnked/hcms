@@ -392,6 +392,13 @@ final class OpenApiGenerator
                 $cached['components'] = [];
             }
             $cached['components']['schemas'] = new \stdClass();
+        } elseif (\is_array($schemas)) {
+            // FileCache decodes both {} and [] as empty PHP arrays.
+            foreach ($schemas as $name => $schema) {
+                if (($schema['properties'] ?? null) === []) {
+                    $cached['components']['schemas'][$name]['properties'] = new \stdClass();
+                }
+            }
         }
 
         return $cached;
