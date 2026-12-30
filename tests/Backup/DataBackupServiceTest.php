@@ -13,6 +13,7 @@ use ZipArchive;
 
 final class DataBackupServiceTest extends TestCase
 {
+    private const FILE_MODE_BITS = 0777;
     private const FIRST = 'data-20261231T235959';
     private const NEXT = 'data-20270101T000000';
     private const TIMEOUT_SECONDS = 5;
@@ -141,6 +142,57 @@ final class DataBackupServiceTest extends TestCase
         } elseif ($state === 'writable') {
             self::assertSame(['dropbox'], json_decode((string) file_get_contents($manifest), true)['destinations']);
         }
+    }
+
+    /** @return iterable<string, array{string, int}> */
+    public static function manifestModes(): iterable
+    {
+        yield 'shared group' => ['group-mask', 0660];
+        yield 'owner only' => ['private-mask', 0600];
+    }
+
+    #[DataProvider('manifestModes')]
+    public function testNewManifestMatchesSqlPermissions(string $mask, int $mode): void
+    {
+        touch($this->root . '/' . $mask);
+        $this->create();
+        $dir = $this->backups . '/' . self::FIRST;
+        self::assertSame($mode, fileperms($dir . '/database.sql') & self::FILE_MODE_BITS);
+        self::assertSame($mode, fileperms($dir . '/manifest.json') & self::FILE_MODE_BITS);
+    }
+
+    #[DataProvider('manifestModes')]
+    public function testPushPreservesManifestModeEvenWhenUmaskChanges(string $mask, int $mode): void
+    {
+        touch($this->root . '/' . ($mask === 'group-mask' ? 'private-mask' : 'group-mask'));
+        $this->create();
+        $manifest = $this->backups . '/' . self::FIRST . '/manifest.json';
+        chmod($manifest, $mode);
+        [, $response] = $this->runWorker('push');
+        self::assertStringStartsWith('200 ', $response);
+        clearstatcache(true, $manifest);
+        self::assertSame($mode, fileperms($manifest) & self::FILE_MODE_BITS);
+        self::assertSame(['dropbox'], json_decode((string) file_get_contents($manifest), true)['destinations']);
+    }
+
+    public function testFailedChmodDoesNotPublishTemporaryManifest(): void
+    {
+        touch($this->root . '/group-mask');
+        touch($this->root . '/fail-chmod');
+        [$code, $response] = $this->runWorker('cli');
+        self::assertSame(1, $code, $response);
+        self::assertStringContainsString('Cannot write backup manifest', $response);
+        $dir = $this->backups . '/' . self::FIRST;
+        self::assertDirectoryDoesNotExist($dir);
+
+        unlink($this->root . '/fail-chmod');
+        $this->create();
+        $previous = file_get_contents($dir . '/manifest.json');
+        touch($this->root . '/fail-chmod');
+        [, $response] = $this->runWorker('push');
+        self::assertStringStartsWith('200 ', $response);
+        self::assertSame($previous, file_get_contents($dir . '/manifest.json'));
+        self::assertSame([], glob($dir . '/.manifest-*'));
     }
 
     public function testCreateStillRequiresWritableManifest(): void

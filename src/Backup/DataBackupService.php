@@ -16,6 +16,8 @@ final class DataBackupService
 {
     private const ID_TIME_FORMAT = 'Ymd\THis';
     private const DIRECTORY_MODE = 0755;
+    private const FILE_MODE_BITS = 0777;
+    private const FILE_READ_WRITE_BITS = 0666;
 
     private readonly BackupArchiver $archiver;
     private readonly SqlDumper $dumper;
@@ -528,6 +530,15 @@ final class DataBackupService
             $manifest,
             JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR,
         );
+        $target = $dir . '/manifest.json';
+        $replacing = is_file($target);
+        $permissions = @fileperms($replacing ? $target : $dir . '/database.sql');
+        if ($permissions === false) {
+            throw new RuntimeException('Cannot write backup manifest');
+        }
+        // A new manifest must be no more accessible than its dump. Replacements
+        // retain the existing mode even if CLI and HTTP have different umasks.
+        $mode = $permissions & ($replacing ? self::FILE_MODE_BITS : self::FILE_READ_WRITE_BITS & ~umask());
         $temporary = @tempnam($dir, '.manifest-');
         if ($temporary === false) {
             throw new RuntimeException('Cannot write backup manifest');
@@ -538,7 +549,8 @@ final class DataBackupService
             if (
                 \dirname($temporary) !== realpath($dir)
                 || @file_put_contents($temporary, $json) !== \strlen($json)
-                || !@rename($temporary, $dir . '/manifest.json')
+                || !@chmod($temporary, $mode)
+                || !@rename($temporary, $target)
             ) {
                 throw new RuntimeException('Cannot write backup manifest');
             }

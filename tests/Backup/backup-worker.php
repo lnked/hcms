@@ -19,6 +19,12 @@ use function tempnam as nativeTempnam;
 
 require \dirname(__DIR__, 2) . '/vendor/autoload.php';
 
+if (is_file('group-mask')) {
+    umask(0007);
+} elseif (is_file('private-mask')) {
+    umask(0077);
+}
+
 // These overrides exist only in the isolated worker, including the copy of cms.
 function time(): int
 {
@@ -34,6 +40,13 @@ function gmdate(string $format, ?int $timestamp = null): string
 function fwrite($stream, string $data): int|false
 {
     return is_file('short-write') ? \strlen($data) - 1 : nativeWrite($stream, $data);
+}
+
+if (is_file('fail-chmod')) {
+    function chmod(string $path, int $permissions): bool
+    {
+        return false;
+    }
 }
 
 function tempnam(string $directory, string $prefix): string|false
