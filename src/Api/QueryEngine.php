@@ -21,6 +21,8 @@ use RuntimeException;
 
 final class QueryEngine
 {
+    private const MAX_PAGE_SIZE = 100;
+
     private readonly QueryFilterBuilder $filters;
 
     private readonly EntrySerializer $serializer;
@@ -61,10 +63,10 @@ final class QueryEngine
         $public = (bool) ($options['public'] ?? false);
 
         $page = max(1, (int) ($query['page'] ?? 1));
-        $limit = min(100, max(1, (int) ($query['limit'] ?? 20)));
+        $limit = min(self::MAX_PAGE_SIZE, max(1, (int) ($query['limit'] ?? 20)));
         if ($public && !($settings['pagination'] ?? true)) {
             $page = 1;
-            $limit = 100;
+            $limit = self::MAX_PAGE_SIZE;
         }
         $offset = ($page - 1) * $limit;
 
@@ -113,7 +115,7 @@ final class QueryEngine
         );
 
         return [
-            'data' => array_map(fn (array $row): array => $this->serializer->serialize($row, $fieldMap, $slug), $rows),
+            'data' => $this->serializer->serializePage($rows, $fieldMap, $slug, $this->manyToMany),
             'meta' => [
                 'page' => $page,
                 'limit' => $limit,
@@ -228,7 +230,14 @@ final class QueryEngine
             'SELECT * FROM `' . $table . '` WHERE `deleted_at` IS NULL ORDER BY `id` ASC',
         );
 
-        return array_map(fn (array $row): array => $this->serializer->serialize($row, $fieldMap, $slug), $rows);
+        $items = [];
+        $total = \count($rows);
+        for ($offset = 0; $offset < $total; $offset += self::MAX_PAGE_SIZE) {
+            $chunk = \array_slice($rows, $offset, self::MAX_PAGE_SIZE);
+            array_push($items, ...$this->serializer->serializePage($chunk, $fieldMap, $slug, $this->manyToMany));
+        }
+
+        return $items;
     }
 
     /**
@@ -471,11 +480,11 @@ final class QueryEngine
         $settings = $this->mergedSettings($resource, $api);
 
         $page = max(1, (int) ($query['page'] ?? 1));
-        $limit = min(100, max(1, (int) ($query['limit'] ?? 20)));
+        $limit = min(self::MAX_PAGE_SIZE, max(1, (int) ($query['limit'] ?? 20)));
         $public = (bool) ($options['public'] ?? false);
         if ($public && !($settings['pagination'] ?? true)) {
             $page = 1;
-            $limit = 100;
+            $limit = self::MAX_PAGE_SIZE;
         }
         $offset = ($page - 1) * $limit;
 
@@ -513,10 +522,7 @@ final class QueryEngine
             $params,
         );
 
-        $data = array_map(
-            fn (array $row): array => $this->serializer->serializeCustom($row, $fieldMap, $api),
-            $rows,
-        );
+        $data = $this->serializer->serializeProjection($rows, $fieldMap, $api['fields']);
         $this->attachJoins($data, $rows, $api);
 
         return [
@@ -801,9 +807,10 @@ final class QueryEngine
                        AND `deleted_at` IS NULL',
                     $params,
                 );
-                foreach ($relatedRows as $relatedRow) {
+                $projected = $this->serializer->serializeProjection($relatedRows, $relatedFieldMap, $join['fields'] ?? null);
+                foreach ($relatedRows as $i => $relatedRow) {
                     $key = (string) ($relatedRow[$foreignField] ?? '');
-                    $relatedByKey[$key] = $this->serializer->serializeRelated($relatedRow, $relatedFieldMap, $join['fields'] ?? null);
+                    $relatedByKey[$key] = $projected[$i];
                 }
             }
 

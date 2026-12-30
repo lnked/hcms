@@ -11,7 +11,7 @@ use InvalidArgumentException;
 
 /**
  * Serializes entry rows (incl. media expansion) for REST responses.
- * M2M ids are loaded via an injected callable to avoid a QueryEngine cycle.
+ * Single entries retain the injected M2M loader. List callers supply a batch loader.
  */
 final class EntrySerializer
 {
@@ -36,6 +36,27 @@ final class EntrySerializer
      */
     public function serialize(array $row, array $fieldMap, string $slug = ''): array
     {
+        return $this->serializePage([$row], $fieldMap, $slug)[0];
+    }
+
+    /**
+     * @param list<array<string, mixed>> $rows
+     * @param array<string, array<string, mixed>> $fieldMap
+     * @return list<array<string, mixed>>
+     */
+    public function serializePage(array $rows, array $fieldMap, string $slug, ?ManyToManySync $relations = null): array
+    {
+        $items = array_map($this->metadata(...), $rows);
+
+        return $this->fillFields($items, $rows, $this->visibleFields($fieldMap, true), $slug, $relations);
+    }
+
+    /**
+     * @param array<string, mixed> $row
+     * @return array<string, mixed>
+     */
+    private function metadata(array $row): array
+    {
         $out = [
             'id' => (int) $row['id'],
             'createdAt' => $row['created_at'] ?? null,
@@ -52,30 +73,6 @@ final class EntrySerializer
         if (\array_key_exists('status', $row)) {
             $out['status'] = $row['status'];
         }
-        $mediaCache = [];
-        foreach ($fieldMap as $name => $meta) {
-            $config = \is_array($meta['spec']['config'] ?? null) ? $meta['spec']['config'] : [];
-            if (($meta['type'] ?? '') === 'relation') {
-                $cardinality = $config['cardinality'] ?? 'manyToOne';
-                if ($cardinality === 'oneToMany') {
-                    continue;
-                }
-                if ($cardinality === 'manyToMany') {
-                    if (!($meta['spec']['readable'] ?? true) || ($meta['spec']['hidden'] ?? false)) {
-                        continue;
-                    }
-                    $loader = $this->loadManyToManyIds;
-                    $out[$name] = $slug === '' || $loader === null
-                        ? []
-                        : $loader($slug, $name, (int) $row['id']);
-                    continue;
-                }
-            }
-            if (!($meta['spec']['readable'] ?? true) || ($meta['spec']['hidden'] ?? false)) {
-                continue;
-            }
-            $out[$name] = $this->serializeFieldValue($row[$name] ?? null, $meta, $mediaCache);
-        }
 
         return $out;
     }
@@ -88,34 +85,7 @@ final class EntrySerializer
      */
     public function serializeCustom(array $row, array $fieldMap, array $api): array
     {
-        $out = ['id' => (int) $row['id']];
-        $whitelist = $api['fields'];
-        $mediaCache = [];
-        if ($whitelist === null) {
-            $out['createdAt'] = $row['created_at'] ?? null;
-            $out['updatedAt'] = $row['updated_at'] ?? null;
-            foreach ($fieldMap as $name => $meta) {
-                $config = \is_array($meta['spec']['config'] ?? null) ? $meta['spec']['config'] : [];
-                if (($meta['type'] ?? '') === 'relation' && \in_array(($config['cardinality'] ?? 'manyToOne'), ['oneToMany', 'manyToMany'], true)) {
-                    continue;
-                }
-                if (!($meta['spec']['readable'] ?? true) || ($meta['spec']['hidden'] ?? false)) {
-                    continue;
-                }
-                $out[$name] = $this->serializeFieldValue($row[$name] ?? null, $meta, $mediaCache);
-            }
-
-            return $out;
-        }
-
-        foreach ($whitelist as $name) {
-            if (!isset($fieldMap[$name])) {
-                continue;
-            }
-            $out[$name] = $this->serializeFieldValue($row[$name] ?? null, $fieldMap[$name], $mediaCache);
-        }
-
-        return $out;
+        return $this->serializeRelated($row, $fieldMap, $api['fields']);
     }
 
     /**
@@ -126,82 +96,133 @@ final class EntrySerializer
      */
     public function serializeRelated(array $row, array $fieldMap, ?array $fields): array
     {
-        $out = ['id' => (int) $row['id']];
-        $mediaCache = [];
-        if ($fields === null) {
-            $out['createdAt'] = $row['created_at'] ?? null;
-            $out['updatedAt'] = $row['updated_at'] ?? null;
-            foreach ($fieldMap as $name => $meta) {
-                $config = \is_array($meta['spec']['config'] ?? null) ? $meta['spec']['config'] : [];
-                if (($meta['type'] ?? '') === 'relation' && \in_array(($config['cardinality'] ?? 'manyToOne'), ['oneToMany', 'manyToMany'], true)) {
-                    continue;
-                }
-                if (!($meta['spec']['readable'] ?? true) || ($meta['spec']['hidden'] ?? false)) {
-                    continue;
-                }
-                $out[$name] = $this->serializeFieldValue($row[$name] ?? null, $meta, $mediaCache);
-            }
+        return $this->serializeProjection([$row], $fieldMap, $fields)[0];
+    }
 
-            return $out;
+    /**
+     * @param list<array<string, mixed>> $rows
+     * @param array<string, array<string, mixed>> $fieldMap
+     * @param list<string>|null $fields
+     * @return list<array<string, mixed>>
+     */
+    public function serializeProjection(array $rows, array $fieldMap, ?array $fields): array
+    {
+        $items = [];
+        foreach ($rows as $row) {
+            $item = ['id' => (int) $row['id']];
+            if ($fields === null) {
+                $item['createdAt'] = $row['created_at'] ?? null;
+                $item['updatedAt'] = $row['updated_at'] ?? null;
+            }
+            $items[] = $item;
+        }
+        $selected = [];
+        if ($fields === null) {
+            $selected = $this->visibleFields($fieldMap, false);
+        } else {
+            foreach ($fields as $name) {
+                if (isset($fieldMap[$name])) {
+                    $selected[$name] = $fieldMap[$name];
+                }
+            }
         }
 
-        foreach ($fields as $name) {
-            if (!isset($fieldMap[$name])) {
+        return $this->fillFields($items, $rows, $selected);
+    }
+
+    /**
+     * @param array<string, array<string, mixed>> $fieldMap
+     * @return array<string, array<string, mixed>>
+     */
+    private function visibleFields(array $fieldMap, bool $includeManyToMany): array
+    {
+        return array_filter($fieldMap, static function (array $meta) use ($includeManyToMany): bool {
+            if (!($meta['spec']['readable'] ?? true) || ($meta['spec']['hidden'] ?? false)) {
+                return false;
+            }
+            if (($meta['type'] ?? '') !== 'relation') {
+                return true;
+            }
+            $cardinality = $meta['spec']['config']['cardinality'] ?? 'manyToOne';
+
+            return $cardinality !== 'oneToMany' && ($includeManyToMany || $cardinality !== 'manyToMany');
+        });
+    }
+
+    /**
+     * @param list<array<string, mixed>> $items
+     * @param list<array<string, mixed>> $rows
+     * @param array<string, array<string, mixed>> $fields
+     * @return list<array<string, mixed>>
+     */
+    private function fillFields(
+        array $items,
+        array $rows,
+        array $fields,
+        ?string $slug = null,
+        ?ManyToManySync $relations = null,
+    ): array {
+        $leftIds = array_map(static fn (array $row): int => (int) $row['id'], $rows);
+        $mediaIds = [];
+        $mediaFields = [];
+        foreach ($fields as $name => $meta) {
+            $type = $meta['type'] ?? '';
+            $config = $meta['spec']['config'] ?? [];
+            if ($slug !== null && $type === 'relation' && ($config['cardinality'] ?? '') === 'manyToMany') {
+                $loader = $this->loadManyToManyIds;
+                $ids = $relations?->loadIdsByLeftId($slug, $name, $leftIds);
+                foreach ($rows as $i => $row) {
+                    $id = (int) $row['id'];
+                    $items[$i][$name] = $ids === null && $slug !== '' && $loader !== null
+                        ? $loader($slug, $name, $id)
+                        : ($ids[$id] ?? []);
+                }
                 continue;
             }
-            $out[$name] = $this->serializeFieldValue($row[$name] ?? null, $fieldMap[$name], $mediaCache);
-        }
-
-        return $out;
-    }
-
-    /**
-     * @param array<string, mixed> $meta
-     * @param array<int, array<string, mixed>> $mediaCache
-     */
-    private function serializeFieldValue(mixed $value, array $meta, array &$mediaCache): mixed
-    {
-        $type = (string) ($meta['type'] ?? '');
-        $config = \is_array($meta['spec']['config'] ?? null) ? $meta['spec']['config'] : [];
-        if ($type === 'relation' && $value !== null) {
-            return (int) $value;
-        }
-        if (($type === 'image' || $type === 'file') && $value !== null && $value !== '') {
-            return $this->serializeMediaField($value, (bool) ($config['multiple'] ?? false), $mediaCache);
-        }
-
-        return $value;
-    }
-
-    /**
-     * @param array<int, array<string, mixed>> $mediaCache
-     */
-    private function serializeMediaField(mixed $raw, bool $multiple, array &$mediaCache): mixed
-    {
-        try {
-            $normalized = MediaValue::normalize($raw, $multiple);
-        } catch (InvalidArgumentException) {
-            // Legacy/garbage values (e.g. BIGINT 0 from pre-JSON media columns) are not media.
-            return null;
-        }
-        if ($normalized === null) {
-            return null;
-        }
-
-        $ids = MediaValue::collectIds($normalized);
-        $missing = [];
-        foreach ($ids as $id) {
-            if (!isset($mediaCache[$id])) {
-                $missing[] = $id;
+            $media = $type === 'image' || $type === 'file';
+            if ($media) {
+                $mediaFields[] = $name;
             }
-        }
-        if ($missing !== []) {
-            foreach ($this->loadMediaRows($missing) as $id => $item) {
-                $mediaCache[$id] = $item;
+            foreach ($rows as $i => $row) {
+                $value = $row[$name] ?? null;
+                if ($type === 'relation' && $value !== null) {
+                    $value = (int) $value;
+                } elseif ($media && $value !== null && $value !== '') {
+                    try {
+                        $value = MediaValue::normalize($value, (bool) ($config['multiple'] ?? false));
+                    } catch (InvalidArgumentException) {
+                        // Legacy malformed media (e.g. BIGINT 0) is exposed as null.
+                        $value = null;
+                    }
+                    foreach (MediaValue::collectIds($value) as $id) {
+                        $mediaIds[$id] = true;
+                    }
+                }
+                $items[$i][$name] = $value;
             }
         }
 
-        $expandItem = function (array $item) use (&$mediaCache): array {
+        // This map is complete for the page. Missing IDs use fallback URLs without another query.
+        $mediaCache = $this->loadMediaRows(array_keys($mediaIds));
+        foreach ($mediaFields as $name) {
+            foreach ($rows as $i => $_) {
+                if (\is_array($items[$i][$name])) {
+                    $items[$i][$name] = $this->expandMedia($items[$i][$name], $mediaCache);
+                }
+            }
+        }
+
+        return $items;
+    }
+
+    /**
+     * @param array<mixed> $normalized
+     * @param array<int, array<string, mixed>> $mediaCache
+     * @return array<mixed>
+     */
+    private function expandMedia(array $normalized, array $mediaCache): array
+    {
+        $expandItem = function (array $item) use ($mediaCache): array {
             $variants = [];
             foreach ($item['variants'] as $key => $vid) {
                 $vid = (int) $vid;

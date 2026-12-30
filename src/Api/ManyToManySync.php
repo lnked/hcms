@@ -82,18 +82,33 @@ final class ManyToManySync
     /** @return list<int> */
     public function loadIds(string $slug, string $field, int $leftId): array
     {
+        return $this->loadIdsByLeftId($slug, $field, [$leftId])[$leftId] ?? [];
+    }
+
+    /**
+     * @param list<int> $leftIds
+     * @return array<int, list<int>>
+     */
+    public function loadIdsByLeftId(string $slug, string $field, array $leftIds): array
+    {
+        if ($leftIds === []) {
+            return [];
+        }
         $join = MigrationService::manyToManyJoinTable($slug, $field);
+        $placeholders = implode(', ', array_fill(0, \count($leftIds), '?'));
         try {
             $rows = $this->db->select(
-                'SELECT `right_id` FROM `' . $join . '` WHERE `left_id` = :id ORDER BY `right_id` ASC',
-                ['id' => $leftId],
+                'SELECT `left_id`, `right_id` FROM `' . $join . '` WHERE `left_id` IN (' . $placeholders . ')'
+                . ' ORDER BY `left_id` ASC, `right_id` ASC',
+                $leftIds,
             );
         } catch (\Throwable) {
+            // Join table may not exist yet.
             return [];
         }
         $ids = [];
         foreach ($rows as $row) {
-            $ids[] = (int) $row['right_id'];
+            $ids[(int) $row['left_id']][] = (int) $row['right_id'];
         }
 
         return $ids;
