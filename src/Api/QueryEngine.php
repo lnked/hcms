@@ -807,11 +807,18 @@ final class QueryEngine
                        AND `deleted_at` IS NULL',
                     $params,
                 );
-                $projected = $this->serializer->serializeProjection($relatedRows, $relatedFieldMap, $join['fields'] ?? null);
-                foreach ($relatedRows as $i => $relatedRow) {
+                // Keep the last exact match per key before expanding media. SQL collation may match extra keys.
+                $matches = [];
+                foreach ($relatedRows as $relatedRow) {
                     $key = (string) ($relatedRow[$foreignField] ?? '');
-                    $relatedByKey[$key] = $projected[$i];
+                    if (isset($ids[$key])) {
+                        $matches[$key] = $relatedRow;
+                    }
                 }
+                $relatedByKey = array_combine(
+                    array_keys($matches),
+                    $this->serializer->serializeProjection(array_values($matches), $relatedFieldMap, $join['fields'] ?? null),
+                );
             }
 
             foreach ($rows as $i => $row) {

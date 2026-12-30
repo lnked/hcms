@@ -120,15 +120,43 @@ final class QueryEngineBatchTest extends TestCase
 
     public function testCustomProjectionBatchesMediaIncludingJoinedRows(): void
     {
-        $this->pdo->exec(<<<'SQL'
-            INSERT INTO cms_resource_apis VALUES (1, 1, 'cards', 1, '["GET"]', '["cover"]',
-                '[{"as":"related","relatedSlug":"posts","localField":"id","fields":["cover"]}]', '{}');
-            SQL);
+        $this->seedCustomJoin();
         $rows = $this->engine->listCustom('posts', 'cards', [])['data'];
         self::assertSame(['id', 'cover', 'related'], array_keys($rows[0]));
         self::assertSame($rows[0]['cover'], $rows[1]['related']['cover']);
         $this->assertQueriesFor('cms_media', 2);
         $this->assertQueriesFor('res_posts_', 0);
+    }
+
+    public function testCustomJoinOnlyLoadsMediaForLastExactMatchPerKey(): void
+    {
+        $this->seedCustomJoin();
+        $this->pdo->exec(<<<'SQL'
+            UPDATE res_posts SET cover = NULL WHERE id IN (21, 22);
+            UPDATE res_posts SET code = 'ALPHA' WHERE id = 23;
+            UPDATE res_posts SET reference = 'missing' WHERE id = 4;
+            UPDATE cms_resource_apis SET fields_json = '["reference"]';
+            SQL);
+
+        $rows = $this->engine->listCustom('posts', 'cards', [])['data'];
+        self::assertSame(['id' => 21, 'cover' => null], $rows[0]['related']);
+        self::assertSame(['id' => 22, 'cover' => null], $rows[1]['related']);
+        self::assertSame($rows[0]['related'], $rows[2]['related']);
+        self::assertNull($rows[3]['related']);
+        $this->assertQueriesFor('cms_media', 0);
+    }
+
+    private function seedCustomJoin(): void
+    {
+        $this->pdo->exec(<<<'SQL'
+            ALTER TABLE res_posts ADD COLUMN reference TEXT;
+            ALTER TABLE res_posts ADD COLUMN code TEXT COLLATE NOCASE;
+            INSERT INTO cms_fields VALUES (6, 1, 'reference', 'string', 6, '{}'), (7, 1, 'code', 'string', 7, '{}');
+            UPDATE res_posts SET reference = CASE WHEN id % 2 = 1 THEN 'alpha' ELSE 'beta' END;
+            UPDATE res_posts SET code = reference WHERE id <= 22;
+            INSERT INTO cms_resource_apis VALUES (1, 1, 'cards', 1, '["GET"]', '["cover"]',
+                '[{"as":"related","relatedSlug":"posts","localField":"reference","foreignField":"code","fields":["cover"]}]', '{}');
+            SQL);
     }
 
     public function testExportBatchesByPageAndPreservesOrder(): void
