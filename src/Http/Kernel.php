@@ -190,8 +190,7 @@ final class Kernel
                 'charset' => $config->dbCharset,
             ]);
             $tokens = new TokenService($db);
-            $settings = new Settings($db);
-            PendingMigrations::apply($db, $paths, $settings);
+            $settings = self::bootSettings($db, $paths);
             $store = new DatabaseRateLimitStore($db);
             $adminTtlHours = max(1, $settings->int('auth.admin_token_ttl_hours', 12));
             $loginGuard = new LoginGuard(new RateLimiter(
@@ -257,6 +256,23 @@ final class Kernel
         $kernel->registerRoutes();
 
         return $kernel;
+    }
+
+    private static function bootSettings(Connection $db, Paths $paths): Settings
+    {
+        $settings = new Settings($db);
+        PendingMigrations::boot($db, $paths, $settings, [
+            'auth.admin_token_ttl_hours',
+            'security.login_window_seconds',
+            'security.login_max_attempts',
+            'security.rate_limit_ip_per_minute',
+            'security.rate_limit_token_per_minute',
+            'security.rate_limit_api_token_per_minute',
+            'security.rate_limit_media_per_minute',
+            'security.rate_limit_anon_write_per_minute',
+        ]);
+
+        return $settings;
     }
 
     public function handle(Request $request): Response
