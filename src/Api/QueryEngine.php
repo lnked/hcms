@@ -17,7 +17,10 @@ use Cms\Resources\ResourceApiService;
 use Cms\Resources\ResourceRepository;
 use Cms\Resources\ResourceService;
 use InvalidArgumentException;
+use PDO;
+use PDOException;
 use RuntimeException;
+use Throwable;
 
 final class QueryEngine
 {
@@ -28,6 +31,9 @@ final class QueryEngine
     private readonly PayloadValidator $validator;
 
     private readonly ManyToManySync $manyToMany;
+
+    private const int MAX_WRITE_ATTEMPTS = 3;
+    private const int MYSQL_DEADLOCK = 1213;
 
     public function __construct(
         private readonly Connection $db,
@@ -277,9 +283,7 @@ final class QueryEngine
             $data['created_by'] = $actorId;
             $data['updated_by'] = $actorId;
         }
-        $id = $this->insertRow($table, $data);
-        $this->manyToMany->sync($slug, $id, $m2m);
-        $this->syncMediaRefs($resource, $table, $id, $fieldMap);
+        $id = $this->writeEntry($slug, $table, null, $resource, $fieldMap, $data, $m2m, $options);
 
         return $this->find($slug, $id, $options);
     }
@@ -434,11 +438,7 @@ final class QueryEngine
         if ($actorId !== null) {
             $data['updated_by'] = $actorId;
         }
-        if ($data !== []) {
-            $this->updateRow($table, $id, $data);
-        }
-        $this->manyToMany->sync($slug, $id, $m2m);
-        $this->syncMediaRefs($resource, $table, $id, $fieldMap);
+        $this->writeEntry($slug, $table, $id, $resource, $fieldMap, $data, $m2m, $options);
 
         return $this->find($slug, $id, $options);
     }
@@ -551,9 +551,7 @@ final class QueryEngine
         [$resource, $table, $fieldMap, $api] = $this->resolveCustom($slug, $apiSlug, 'POST', $options);
         $validated = $this->validatePayload($this->maskPayload($payload, $api, $fieldMap), $fieldMap, false);
         [$data, $m2m] = $this->manyToMany->extract($validated, $fieldMap);
-        $id = $this->insertRow($table, $data);
-        $this->manyToMany->sync($slug, $id, $m2m);
-        $this->syncMediaRefs($resource, $table, $id, $fieldMap);
+        $id = $this->writeEntry($slug, $table, null, $resource, $fieldMap, $data, $m2m, $options);
 
         return $this->fetchCustom($table, $id, $fieldMap, $api);
     }
@@ -569,11 +567,7 @@ final class QueryEngine
         $this->requireRow($table, $id);
         $validated = $this->validatePayload($this->maskPayload($payload, $api, $fieldMap), $fieldMap, true);
         [$data, $m2m] = $this->manyToMany->extract($validated, $fieldMap);
-        if ($data !== []) {
-            $this->updateRow($table, $id, $data);
-        }
-        $this->manyToMany->sync($slug, $id, $m2m);
-        $this->syncMediaRefs($resource, $table, $id, $fieldMap);
+        $this->writeEntry($slug, $table, $id, $resource, $fieldMap, $data, $m2m, $options);
 
         return $this->fetchCustom($table, $id, $fieldMap, $api);
     }
@@ -888,13 +882,74 @@ final class QueryEngine
     /**
      * @param array<string, mixed> $resource
      * @param array<string, array<string, mixed>> $fieldMap
+     * @param array<string, mixed> $data
+     * @param array<string, list<int>> $m2m
+     * @param array<string, mixed> $options
      */
-    private function syncMediaRefs(array $resource, string $table, int $entryId, array $fieldMap): void
-    {
-        if ($this->mediaRefs === null) {
-            return;
+    private function writeEntry(
+        string $slug,
+        string $table,
+        ?int $id,
+        array $resource,
+        array $fieldMap,
+        array $data,
+        array $m2m,
+        array $options,
+    ): int {
+        $pdo = $this->db->pdo();
+        $savepoint = $pdo->inTransaction() ? 'entry_' . bin2hex(random_bytes(8)) : null;
+        for ($attempt = 1;; ++$attempt) {
+            if ($savepoint === null) {
+                $pdo->beginTransaction();
+            } else {
+                $pdo->exec('SAVEPOINT ' . $savepoint);
+            }
+
+            $writing = true;
+            try {
+                if ($id === null) {
+                    $entryId = $this->insertRow($table, $data);
+                } else {
+                    // Even a relation-only patch needs a current, locked ownership check.
+                    $this->assertOwnEntry($this->requireRow($table, $id, true), $options);
+                    $this->updateRow($table, $id, $data);
+                    $entryId = $id;
+                }
+                $this->manyToMany->sync($slug, $entryId, $m2m);
+                $this->mediaRefs?->syncEntry((int) $resource['id'], $entryId, $table, $fieldMap);
+                $writing = false;
+                if ($savepoint === null) {
+                    $pdo->commit();
+                } else {
+                    $pdo->exec('RELEASE SAVEPOINT ' . $savepoint);
+                }
+
+                return $entryId;
+            } catch (Throwable $error) {
+                // InnoDB may already have rolled back the entire transaction.
+                if ($pdo->inTransaction()) {
+                    if ($savepoint === null) {
+                        $pdo->rollBack();
+                    } else {
+                        $pdo->exec('ROLLBACK TO SAVEPOINT ' . $savepoint);
+                        $pdo->exec('RELEASE SAVEPOINT ' . $savepoint);
+                    }
+                }
+
+                // Never replay caller work or a commit with an uncertain outcome.
+                if (
+                    !$writing
+                    || $savepoint !== null
+                    || $attempt >= self::MAX_WRITE_ATTEMPTS
+                    || !$error instanceof PDOException
+                    || ($error->errorInfo[1] ?? null) !== self::MYSQL_DEADLOCK
+                    || $pdo->getAttribute(PDO::ATTR_DRIVER_NAME) !== 'mysql'
+                    || $pdo->inTransaction()
+                ) {
+                    throw $error;
+                }
+            }
         }
-        $this->mediaRefs->syncEntry((int) $resource['id'], $entryId, $table, $fieldMap);
     }
 
     /**
@@ -911,10 +966,11 @@ final class QueryEngine
     /**
      * @return array<string, mixed>
      */
-    private function requireRow(string $table, int $id): array
+    private function requireRow(string $table, int $id, bool $lock = false): array
     {
         $row = $this->db->selectOne(
-            'SELECT * FROM `' . $table . '` WHERE id = :id AND `deleted_at` IS NULL',
+            'SELECT * FROM `' . $table . '` WHERE id = :id AND `deleted_at` IS NULL'
+            . ($lock && $this->db->pdo()->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql' ? ' FOR UPDATE' : ''),
             ['id' => $id],
         );
         if ($row === null) {
@@ -980,6 +1036,9 @@ final class QueryEngine
         foreach (['created_by', 'updated_by'] as $col) {
             $rows = $this->db->select('SHOW COLUMNS FROM `' . $table . "` LIKE '" . $col . "'");
             if ($rows === []) {
+                if ($this->db->pdo()->inTransaction()) {
+                    throw new RuntimeException('Missing actor column. Migrate the resource outside the transaction.');
+                }
                 $this->db->execRaw(
                     'ALTER TABLE `' . $table . '` ADD COLUMN `' . $col . '` BIGINT UNSIGNED NULL',
                 );

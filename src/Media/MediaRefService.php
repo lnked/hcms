@@ -7,6 +7,7 @@ namespace Cms\Media;
 use Cms\Database\Connection;
 use Cms\Database\MigrationService;
 use Cms\Resources\ResourceRepository;
+use PDO;
 
 /**
  * Tracks which library-root media ids are used by which resource entries,
@@ -33,8 +34,11 @@ final class MediaRefService
         }
 
         $cols = array_map(static fn (string $name): string => '`' . $name . '`', $mediaFields);
+        // A caller's REPEATABLE READ snapshot may predate the parent lock.
+        $pdo = $this->db->pdo();
+        $lock = $pdo->inTransaction() && $pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql';
         $row = $this->db->selectOne(
-            'SELECT ' . implode(', ', $cols) . ' FROM `' . $table . '` WHERE id = :id',
+            'SELECT ' . implode(', ', $cols) . ' FROM `' . $table . '` WHERE id = :id' . ($lock ? ' FOR UPDATE' : ''),
             ['id' => $entryId],
         );
         if ($row === null) {
@@ -44,7 +48,8 @@ final class MediaRefService
         $rows = [];
         foreach ($mediaFields as $field) {
             foreach (MediaValue::collectIds($row[$field] ?? null) as $mediaId) {
-                $rootId = $this->resolveLibraryRootId($mediaId);
+                // The entire chain may have been uploaded after the caller's snapshot.
+                $rootId = $this->lookupLibraryRootId($mediaId, $lock);
                 if ($rootId === null) {
                     continue;
                 }
@@ -80,11 +85,16 @@ final class MediaRefService
      */
     public function resolveLibraryRootId(int $mediaId): ?int
     {
+        return $this->lookupLibraryRootId($mediaId, false);
+    }
+
+    private function lookupLibraryRootId(int $mediaId, bool $lock): ?int
+    {
         $guard = 0;
         while ($mediaId > 0 && $guard < 8) {
             ++$guard;
             $row = $this->db->selectOne(
-                'SELECT id, parent_id, source_id FROM cms_media WHERE id = :id',
+                'SELECT id, parent_id, source_id FROM cms_media WHERE id = :id' . ($lock ? ' LOCK IN SHARE MODE' : ''),
                 ['id' => $mediaId],
             );
             if ($row === null) {
