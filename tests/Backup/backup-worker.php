@@ -59,6 +59,11 @@ final class BackupTestConnection
         return new self();
     }
 
+    public function pdo(): \PDO
+    {
+        throw new \RuntimeException('Test database boundary reached');
+    }
+
     /** @return list<array<string, mixed>> */
     public function select(string $sql): array
     {
@@ -110,11 +115,17 @@ $controller = new BackupsController(
     '/admin/api',
 );
 $body = $push ? ['pushTo' => ['dropbox']] : ['to' => 'dropbox'];
+if ($argv[1] === 'restore') {
+    $body = ['confirm' => true];
+}
 $request = new Request('POST', '/admin/api/backups', [], [], $body, '', '', '');
 $auth = new AuthContext(['type' => 'admin'], ['role' => 'owner']);
 $id = 'data-' . gmdate('Ymd\THis');
 $response = match ($argv[1]) {
     'download' => $controller->download($request, $auth, $id),
+    'safety-download' => $controller->download($request, $auth, 'data-pre-restore-' . gmdate('Ymd\THis')),
+    'list' => $controller->list($request, $auth),
+    'restore' => $controller->restore($request, $auth, $id),
     'push' => $controller->push($request, $auth, $id),
     default => $controller->create($request, $auth),
 };

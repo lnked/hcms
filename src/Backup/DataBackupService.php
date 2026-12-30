@@ -55,8 +55,11 @@ final class DataBackupService
             if (!is_dir($path)) {
                 continue;
             }
-            $manifest = $this->readManifest($path);
+            $manifest = $this->readyManifest($path);
             $zip = $path . '.zip';
+            if ($manifest === null && !is_file($zip)) {
+                continue;
+            }
             $items[] = [
                 'id' => $name,
                 'createdAt' => $manifest['createdAt'] ?? null,
@@ -283,15 +286,18 @@ final class DataBackupService
         }
         $id = $this->assertBackupId($id);
         $dir = $this->backupsDir() . '/' . $id;
-        if (!is_dir($dir) || !is_file($dir . '/database.sql')) {
+        if (!is_dir($dir)) {
             $zip = $this->backupsDir() . '/' . $id . '.zip';
             if (!is_file($zip)) {
                 throw new RuntimeException('Backup not found: ' . $id);
             }
-            if (!is_dir($dir) && !mkdir($dir, 0755, true) && !is_dir($dir)) {
+            if (!@mkdir($dir, self::DIRECTORY_MODE)) {
                 throw new RuntimeException('Cannot extract backup');
             }
             $this->archiver->extractZip($zip, $dir);
+        }
+        if ($this->readyManifest($dir) === null) {
+            throw new RuntimeException('Incomplete backup: ' . $id);
         }
 
         $this->writeStatus('running', 'pre-restore-backup', null, ['id' => $id]);
@@ -345,7 +351,7 @@ final class DataBackupService
         $lock = $this->acquireCreateLock();
         try {
             if (!is_file($zip)) {
-                if (!is_dir($dir)) {
+                if ($this->readyManifest($dir) === null) {
                     throw new RuntimeException('Backup not found: ' . $id);
                 }
                 $this->archiver->zipDirectory($dir, $zip);
@@ -430,7 +436,7 @@ final class DataBackupService
         foreach ($this->list() as $item) {
             $id = (string) ($item['id'] ?? '');
             $dir = $this->backupsDir() . '/' . $id;
-            if ($id !== $currentId && !is_link($dir) && ($this->readManifest($dir)['id'] ?? null) === $id) {
+            if ($id !== $currentId && $this->readyManifest($dir) !== null) {
                 $all[] = $id;
             }
         }
@@ -461,6 +467,21 @@ final class DataBackupService
         }
 
         return $id;
+    }
+
+    /**
+     * The first manifest is published only after the SQL dump and media copy finish.
+     *
+     * @return array<string, mixed>|null
+     */
+    private function readyManifest(string $dir): ?array
+    {
+        if (is_link($dir) || !is_file($dir . '/database.sql')) {
+            return null;
+        }
+        $manifest = $this->readManifest($dir);
+
+        return ($manifest['id'] ?? null) === basename($dir) ? $manifest : null;
     }
 
     /**

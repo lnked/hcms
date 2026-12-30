@@ -320,8 +320,80 @@ final class DataBackupServiceTest extends TestCase
         $partial = $this->backups . '/' . self::FIRST . '/database.sql';
         file_put_contents($partial, 'interrupted');
         $this->create();
+        [, $download] = $this->runWorker('download');
+        [, $push] = $this->runWorker('push');
+        self::assertFileDoesNotExist($this->backups . '/' . self::FIRST . '.zip');
+        self::assertFileDoesNotExist($this->root . '/uploads.log');
+        self::assertStringStartsWith('404 ', $download);
+        self::assertStringStartsWith('422 ', $push);
+        [, $list] = $this->runWorker('list');
+        self::assertStringNotContainsString(self::FIRST, $list);
+        self::assertStringContainsString(self::NEXT, $list);
         self::assertSame('interrupted', file_get_contents($partial));
         $this->assertArchive(self::NEXT);
+    }
+
+    public function testRebuildingZipRequiresSqlAndMatchingManifest(): void
+    {
+        $dir = $this->backups . '/' . self::FIRST;
+        mkdir($dir);
+        file_put_contents($dir . '/manifest.json', json_encode(['id' => self::FIRST]));
+        [, $response] = $this->runWorker('download');
+        self::assertStringStartsWith('404 ', $response);
+        file_put_contents($dir . '/database.sql', 'SELECT 1;');
+        file_put_contents($dir . '/manifest.json', json_encode(['id' => self::NEXT]));
+        [, $response] = $this->runWorker('push');
+        self::assertStringStartsWith('422 ', $response);
+        self::assertFileDoesNotExist($this->root . '/uploads.log');
+        self::assertFileDoesNotExist($dir . '.zip');
+    }
+
+    public function testSafetySnapshotCanStillBeArchived(): void
+    {
+        $id = 'data-pre-restore-20261231T235959';
+        $dir = $this->backups . '/' . $id;
+        mkdir($dir);
+        file_put_contents($dir . '/database.sql', 'SELECT 1;');
+        file_put_contents($dir . '/manifest.json', json_encode(['id' => $id, 'kind' => 'pre-restore']));
+        [, $response] = $this->runWorker('safety-download');
+        self::assertStringStartsWith('200 ', $response);
+        self::assertFileExists($dir . '.zip');
+        [, $response] = $this->runWorker('list');
+        self::assertStringNotContainsString($id, $response);
+    }
+
+    public function testRestoreNeverOverlaysAnIncompleteDirectoryAndSupportsStandaloneZip(): void
+    {
+        $this->create();
+        $dir = $this->backups . '/' . self::FIRST;
+        unlink($dir . '/manifest.json');
+        file_put_contents($dir . '/database.sql', 'interrupted');
+        [, $response] = $this->runWorker('restore');
+        self::assertStringStartsWith('422 ', $response);
+        self::assertSame([], glob($this->backups . '/data-pre-restore-*'));
+        self::assertSame('interrupted', file_get_contents($dir . '/database.sql'));
+        self::assertFileDoesNotExist($dir . '/manifest.json');
+        [, $response] = $this->runWorker('download');
+        self::assertStringStartsWith('200 ', $response);
+
+        (new BackupArchiver())->removeTree($dir);
+        [, $response] = $this->runWorker('restore');
+        self::assertStringContainsString('Test database boundary reached', $response);
+        self::assertFileExists($dir . '/manifest.json');
+    }
+
+    public function testRestoreRejectsMismatchedManifestExtractedFromZipBeforeDatabaseAccess(): void
+    {
+        $dir = $this->backups . '/' . self::FIRST;
+        $zip = new ZipArchive();
+        self::assertTrue($zip->open($dir . '.zip', ZipArchive::CREATE));
+        $zip->addFromString('database.sql', 'SELECT 1;');
+        $zip->addFromString('manifest.json', json_encode(['id' => self::NEXT]));
+        $zip->close();
+        [, $response] = $this->runWorker('restore');
+        self::assertStringStartsWith('422 ', $response);
+        self::assertSame([], glob($this->backups . '/data-pre-restore-*'));
+        self::assertFileExists($dir . '.zip');
     }
 
     public function testRetentionKeepsCurrentBackupEvenWithFutureIdAndSkipsOrphanZip(): void
@@ -331,6 +403,7 @@ final class DataBackupServiceTest extends TestCase
         file_put_contents($orphan, 'previous archive');
         $future = 'data-20300101T000000';
         mkdir($this->backups . '/' . $future);
+        file_put_contents($this->backups . '/' . $future . '/database.sql', 'SELECT 1;');
         file_put_contents($this->backups . '/' . $future . '/manifest.json', json_encode(['id' => $future]));
         $this->create();
         self::assertSame('previous archive', file_get_contents($orphan));
