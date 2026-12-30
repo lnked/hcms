@@ -31,8 +31,11 @@ GET  /api/{slug}                   → проверить
 
 ### 1.1 Требования
 
-PHP 8.3+, MySQL/MariaDB, расширения `pdo_mysql`, `json`, `mbstring`, `zip`, `curl`. Для image resize/encode — `gd` (AVIF → GD+libavif).
-Для сборки админки — Node.js 20+, Composer.
+- PHP 8.3+, MySQL/MariaDB, PDO MySQL, JSON, mbstring, ZipArchive, cURL или HTTPS streams с `allow_url_fopen=On`.
+- PHP нужны запись и проход в корне и существующем `storage/`, при установке внутри известного docroot — также в его родителе.
+- Опциональны GD (resize, crop, optimize), WebP/AVIF (кодирование), fileinfo (без него отключена загрузка медиа).
+- В `install.php?action=status` см. `requirements.ok` и `requirements.details` с инструкциями. [Команды и матрица](docs/installation.md#requirements).
+- Для сборки из исходников нужны Node.js 20+, Composer и ext-curl.
 
 ### 1.2 Локально из репозитория (основной путь для агента)
 

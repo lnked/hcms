@@ -1,5 +1,62 @@
 # Installation
 
+## Requirements
+
+Перед скачиванием откройте `/install.php` или запросите `GET /install.php?action=status`.
+Мастер проверяет **веб-версию PHP**. CLI может использовать другой `php.ini`.
+После изменений перезапустите PHP-FPM/Apache либо примените настройки в панели и нажмите **Check again**.
+
+| Проверка | Обязательность | Debian/Ubuntu с PHP 8.3 | RHEL/Fedora | Alpine | Что произойдёт без неё |
+|---|---|---|---|---|---|
+| PHP ≥ 8.3 | required | php8.3 | php | php83 | Мастер предложит обновление |
+| PDO MySQL | required | php8.3-mysql | php-mysqlnd | php83-pdo_mysql | Нельзя подключиться к MySQL/MariaDB |
+| JSON | required | php8.3-common | php-common | php83 | Встроен в PHP 8, нужны json_encode и json_decode |
+| mbstring | required | php8.3-mbstring | php-mbstring | php83-mbstring | Недоступна обработка строк |
+| ZipArchive | required | php8.3-zip | php-pecl-zip | php83-zip | Мастер заблокирует скачивание и распаковку |
+| cURL или HTTPS streams | required | php8.3-curl | php-common | php83-curl | Нужен доступ к релизам GitHub |
+| Запись и проход по каталогам | required | — | — | — | Мастер перечислит недоступные пути |
+| GD | optional | php8.3-gd | php-gd | php83-gd | Недоступны resize, crop и оптимизация |
+| fileinfo | optional | php8.3-common | php-common | php83-fileinfo | Загрузка медиа отключена до включения серверной проверки MIME |
+| WebP / AVIF | optional | php8.3-gd | php-gd | php83-gd | Нет кодирования в соответствующий формат без libwebp / libavif |
+
+Примеры для репозиториев с PHP 8.3. Выберите пакеты той же версии, что и обработчик сайта.
+Для RHEL/Fedora сначала выберите поток PHP ≥ 8.3, для других версий замените суффиксы пакетов.
+
+```bash
+# Debian / Ubuntu
+sudo apt install php8.3 php8.3-common php8.3-mysql php8.3-mbstring php8.3-zip php8.3-curl php8.3-gd
+# RHEL / Fedora
+sudo dnf install php php-common php-mysqlnd php-mbstring php-pecl-zip php-gd
+# Alpine
+apk add php83 php83-pdo_mysql php83-mbstring php83-zip php83-curl php83-gd php83-fileinfo
+# macOS (Homebrew)
+brew install php@8.3
+```
+
+На shared-хостинге выберите PHP 8.3+ для домена и включите модули в панели PHP Extensions.
+Если доступны динамические модули, в `php.ini` используйте, например, `extension=pdo_mysql`,
+`extension=mbstring`, `extension=zip`, `extension=curl`. При отсутствии cURL нужны OpenSSL,
+обёртка `https` и `allow_url_fopen=On`. Готовый релиз не требует Composer и Node.js.
+Для сборки из исходников Composer дополнительно требует ext-curl.
+
+Нужна запись в каталог установки и существующий `storage/`. При запуске из `public`, `public_html`,
+`www` или `htdocs` нужен и родитель для переноса файлов. Проверьте ограничения `open_basedir`.
+Если PHP работает от владельца, для каждого недоступного каталога на Linux/macOS примените
+`chmod u+wx -- DIR`, заменив DIR на путь из отчёта. В других случаях настройте группу или ACL
+с администратором хостинга. Не давайте всем пользователям права записи.
+
+`requirements.checks` сохраняет булевы значения обязательных проверок. В `requirements.details`
+по каждому ID есть `label`, `severity`, `ok`, `actual`, `impact`, `remediation` по платформам и `docs`.
+`requirements.ok` учитывает только required. При блокировке мастер возвращает HTTP 422
+с `error.code=REQUIREMENTS_FAILED` и отчётом. Если БД недоступна, проверьте host, port, имя БД
+и права пользователя через `test-connection` до установки.
+
+Разработчикам. После изменения `src/Core/RequirementsChecker.php` запустите
+`php scripts/sync-installer.php` для обновления автономного файла. Тест проверяет совпадение правил.
+`sh tests/installer/smoke.sh` запускает временную копию на localhost:18734 без установки.
+`sh tests/installer/matrix.sh` последовательно проверяет Docker-образы с минимумом модулей,
+без zip, без GD, полную конфигурацию Compose и PHP 8.2. Контейнеры выполняют HTTP-проверки без внешней сети.
+
 ## Ideal layout
 
 HTTP **document root** = CMS web folder (`public/` or `public_html/`).  

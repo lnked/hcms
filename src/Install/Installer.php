@@ -8,6 +8,7 @@ use Cms\Auth\Password;
 use Cms\Core\AdminBase;
 use Cms\Core\Locale;
 use Cms\Core\Paths;
+use Cms\Core\RequirementsChecker;
 use Cms\Core\Version;
 use Cms\Database\Connection;
 use Cms\Database\PendingMigrations;
@@ -78,34 +79,7 @@ final class Installer
      */
     public function requirements(): array
     {
-        $root = rtrim($this->paths->root, '/\\');
-        $rootWritable = is_writable($root);
-        $storageWritable = is_dir($this->paths->storage())
-            ? is_writable($this->paths->storage())
-            : $rootWritable;
-
-        // Unpacked into hosting docroot → non-public tree must go to the parent.
-        $parentWritable = true;
-        if (Paths::isKnownWebRootName(basename($root))) {
-            $parent = \dirname($root);
-            $parentWritable = is_dir($parent) && is_writable($parent);
-        }
-
-        $checks = [
-            'php' => version_compare(PHP_VERSION, '8.3.0', '>='),
-            'pdo_mysql' => \extension_loaded('pdo_mysql'),
-            'json' => \extension_loaded('json'),
-            'mbstring' => \extension_loaded('mbstring'),
-            'zip' => \extension_loaded('zip') || class_exists(\ZipArchive::class),
-            'http' => \function_exists('curl_init') || (bool) \ini_get('allow_url_fopen'),
-            'writable' => $rootWritable && $storageWritable && $parentWritable,
-        ];
-
-        return [
-            'ok' => !\in_array(false, $checks, true),
-            'phpVersion' => PHP_VERSION,
-            'checks' => $checks,
-        ];
+        return RequirementsChecker::check($this->paths->root);
     }
 
     /**
@@ -205,10 +179,10 @@ final class Installer
         }
         $adminBase = AdminBase::fromRaw($adminBaseRaw);
 
+        $connection = Connection::connect($db);
         $paths = $this->preparePublicLayout($publicDir);
         $publicDir = $paths->publicDir;
 
-        $connection = Connection::connect($db);
         // Lock absent but tables may remain from a partial / cleaned install.
         $this->dropCmsTables($connection);
         $this->runMigrations($connection);

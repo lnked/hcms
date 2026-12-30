@@ -7,6 +7,7 @@ namespace Cms\Media;
 use Cms\Core\Exception\ForbiddenException;
 use Cms\Core\Exception\NotFoundException;
 use Cms\Core\Paths;
+use Cms\Core\RequirementsChecker;
 use Cms\Database\Connection;
 use Cms\Fields\Types\MediaFieldConfig;
 use InvalidArgumentException;
@@ -337,6 +338,9 @@ HTACCESS;
             throw new InvalidArgumentException('File too large (max 10MB)');
         }
 
+        if (!RequirementsChecker::hasClass(\finfo::class)) {
+            throw new InvalidArgumentException('Media uploads require PHP fileinfo to verify MIME types');
+        }
         $finfo = new \finfo(FILEINFO_MIME_TYPE);
         $mime = $finfo->file($tmp) ?: 'application/octet-stream';
         $bytes = file_get_contents($tmp);
@@ -394,7 +398,9 @@ HTACCESS;
         }
 
         // GD work grows with the number of sizes; a slow disk should not abort mid-run.
-        @set_time_limit(0);
+        if (\function_exists('set_time_limit')) {
+            @set_time_limit(0);
+        }
 
         $variants = [];
         try {
@@ -518,7 +524,9 @@ HTACCESS;
         }
 
         // GD work grows with the number of sizes; a slow disk should not abort mid-run.
-        @set_time_limit(0);
+        if (\function_exists('set_time_limit')) {
+            @set_time_limit(0);
+        }
 
         if ($edit === null) {
             $overrides = array_intersect_key($overrides, array_flip(array_column($sizes, 'prefix')));
@@ -641,7 +649,9 @@ HTACCESS;
             : null;
         $applyToVariants = !\array_key_exists('applyToVariants', $opts) || (bool) $opts['applyToVariants'];
 
-        @set_time_limit(0);
+        if (\function_exists('set_time_limit')) {
+            @set_time_limit(0);
+        }
 
         $beforeSize = (int) $row['size'];
         $beforeMime = $mime;

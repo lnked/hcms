@@ -2,14 +2,142 @@
 
 declare(strict_types=1);
 
-$phpVersionId = defined('PHP_VERSION_ID') ? (int) PHP_VERSION_ID : 0;
-if ($phpVersionId < 80300) {
-    $current = defined('PHP_VERSION') ? PHP_VERSION : 'unknown';
+// BEGIN generated RequirementsChecker — php scripts/sync-installer.php
+final class RequirementsChecker
+{
+    public const MIN_PHP = '8.3.0';
+
+    public static function isWebRoot(string $name): bool
+    {
+        return in_array($name, ['public', 'public_html', 'www', 'htdocs'], true);
+    }
+
+    public static function hasCurl(): bool
+    {
+        return function_exists('curl_init') && function_exists('curl_setopt_array')
+            && function_exists('curl_exec') && function_exists('curl_getinfo');
+    }
+
+    public static function hasClass(string $class): bool
+    {
+        // PHP 8.3 can leave a disabled internal class registered without usable methods.
+        $disabled = array_map('trim', explode(',', strtolower((string) ini_get('disable_classes'))));
+
+        return class_exists($class, false) && !in_array(strtolower($class), $disabled, true);
+    }
+
+    /** @return array<string, mixed> */
+    public static function check(string $root): array
+    {
+        $directories = [$root];
+        if (self::isWebRoot(basename($root))) {
+            $directories[] = dirname($root);
+        }
+        $storage = $root . '/storage';
+        if (@file_exists($storage) || @is_link($storage)) {
+            $directories[] = $storage;
+        }
+        // Public status remains available after setup. Do not expose absolute server paths then.
+        $installed = @is_file($storage . '/installed.lock');
+        $unwritable = [];
+        foreach ($directories as $path) {
+            if (!@is_dir($path) || !@is_writable($path) || (DIRECTORY_SEPARATOR === '/' && !@is_executable($path))) {
+                $unwritable[] = $installed ? basename($path) : $path;
+            }
+        }
+
+        return self::evaluate([
+            'php' => PHP_VERSION,
+            'pdo_mysql' => extension_loaded('pdo_mysql') && self::hasClass(\PDO::class),
+            'json' => function_exists('json_encode') && function_exists('json_decode'),
+            'mbstring' => extension_loaded('mbstring'),
+            'zip' => self::hasClass(\ZipArchive::class),
+            'curl' => self::hasCurl(),
+            'streams' => (bool) ini_get('allow_url_fopen') && in_array('https', stream_get_wrappers(), true),
+            'unwritable' => $unwritable,
+            'gd' => function_exists('imagecreatetruecolor'),
+            'fileinfo' => self::hasClass(\finfo::class),
+            'avif' => function_exists('imageavif'),
+            'webp' => function_exists('imagewebp'),
+        ]);
+    }
+
+    /**
+     * @param array{php:string,pdo_mysql:bool,json:bool,mbstring:bool,zip:bool,curl:bool,streams:bool,unwritable:list<string>,gd:bool,fileinfo:bool,avif:bool,webp:bool} $env
+     * @return array{ok:bool,phpVersion:string,checks:array<string,bool>,details:array<string,array<string,mixed>>}
+     */
+    public static function evaluate(array $env): array
+    {
+        $paths = $env['unwritable'];
+        $transport = $env['curl'] ? 'cURL' : ($env['streams'] ? 'HTTPS streams' : 'No HTTPS transport');
+        // id => label, result, Debian, RHEL, Alpine, hosting instructions, optional impact.
+        $rules = [
+            'php' => ['PHP 8.3+', version_compare($env['php'], self::MIN_PHP, '>='), 'php8.3', 'php', 'php83', 'Switch this site and its CLI to PHP 8.3 or newer.'],
+            'pdo_mysql' => ['PDO MySQL', $env['pdo_mysql'], 'php8.3-mysql', 'php-mysqlnd', 'php83-pdo_mysql', 'Enable PDO and pdo_mysql (php.ini: extension=pdo_mysql).'],
+            'json' => ['JSON', $env['json'], 'php8.3-common', 'php-common', 'php83', 'Use standard PHP 8.3 with built-in JSON. Allow json_encode and json_decode.'],
+            'mbstring' => ['Multibyte strings', $env['mbstring'], 'php8.3-mbstring', 'php-mbstring', 'php83-mbstring', 'Enable mbstring (php.ini: extension=mbstring).'],
+            'zip' => ['ZipArchive', $env['zip'], 'php8.3-zip', 'php-pecl-zip', 'php83-zip', 'Enable zip (php.ini: extension=zip) and ZipArchive.'],
+            'http' => ['HTTPS downloads', $env['curl'] || $env['streams'], 'php8.3-curl', 'php-common', 'php83-curl', 'Enable cURL including curl_exec, or OpenSSL and allow_url_fopen=On in php.ini.'],
+            'writable' => ['Writable directories', $paths === [], '', '', '', 'Grant the PHP account write and traversal rights to the listed directories. Check open_basedir.'],
+            'gd' => ['GD', $env['gd'], 'php8.3-gd', 'php-gd', 'php83-gd', 'Enable GD (php.ini: extension=gd).', 'Image resize, crop and optimization are disabled.'],
+            'fileinfo' => ['Fileinfo', $env['fileinfo'], 'php8.3-common', 'php-common', 'php83-fileinfo', 'Enable fileinfo and the finfo class.', 'Media uploads are disabled because MIME types cannot be verified.'],
+            'avif' => ['AVIF', $env['gd'] && $env['avif'], 'php8.3-gd', 'php-gd', 'php83-gd', 'Use GD built with libavif.', 'AVIF encoding is disabled.'],
+            'webp' => ['WebP', $env['gd'] && $env['webp'], 'php8.3-gd', 'php-gd', 'php83-gd', 'Use GD built with libwebp.', 'WebP encoding is disabled.'],
+        ];
+        $checks = $details = [];
+        $actual = [
+            'php' => $env['php'],
+            'http' => $transport,
+            'writable' => $paths === [] ? 'Writable' : 'Cannot write: ' . implode(', ', $paths),
+        ];
+        foreach ($rules as $id => $rule) {
+            [$label, $ok, $deb, $rpm, $apk, $hosting] = $rule;
+            $impact = $rule[6] ?? '';
+            if ($impact === '') {
+                $checks[$id] = $ok;
+            }
+            $permissions = 'chmod u+wx -- DIR (only if PHP owns DIR)';
+            $details[$id] = [
+                'id' => $id,
+                'label' => $label,
+                'ok' => $ok,
+                'severity' => $impact === '' ? 'required' : 'optional',
+                'actual' => $actual[$id] ?? ($ok ? 'Available' : 'Unavailable'),
+                'impact' => $impact,
+                'remediation' => [
+                    'hosting' => $hosting,
+                    'debian' => $deb === '' ? $permissions : 'sudo apt install ' . $deb,
+                    'rhel' => $rpm === '' ? $permissions : 'sudo dnf install ' . $rpm,
+                    'alpine' => $apk === '' ? $permissions : 'apk add ' . $apk,
+                    'macos' => $id === 'writable' ? $permissions : 'brew install php@8.3',
+                ],
+                'docs' => 'https://github.com/lnked/hcms/blob/main/docs/installation.md#requirements',
+            ];
+        }
+        $details['writable']['paths'] = $paths;
+
+        return ['ok' => !in_array(false, $checks, true), 'phpVersion' => $env['php'], 'checks' => $checks, 'details' => $details];
+    }
+}
+// END generated RequirementsChecker
+
+$root = __DIR__;
+$lock = $root . '/storage/installed.lock';
+if (version_compare(PHP_VERSION, RequirementsChecker::MIN_PHP, '<')) {
+    $current = PHP_VERSION;
+    $report = RequirementsChecker::check($root);
+    $commands = implode(PHP_EOL, $report['details']['php']['remediation']);
     if (PHP_SAPI === 'cli') {
-        fwrite(STDERR, 'HCMS requires PHP 8.3+, this CLI runs ' . $current . '.' . PHP_EOL);
+        fwrite(STDERR, 'HCMS requires PHP 8.3+, this CLI runs ' . $current . '.' . PHP_EOL . $commands . PHP_EOL);
         exit(1);
     }
-    http_response_code(500);
+    if (isset($_GET['action'])) {
+        if ($_GET['action'] === 'status') {
+            cms_install_send(200, cms_install_status($root, $report));
+        }
+        cms_install_block($report);
+    }
+    http_response_code(422);
     header('Content-Type: text/html; charset=utf-8');
     echo '<!doctype html><html lang="en"><head><meta charset="utf-8"/>'
         . '<meta name="viewport" content="width=device-width, initial-scale=1"/>'
@@ -29,15 +157,13 @@ if ($phpVersionId < 80300) {
         . '<p><strong>HCMS requires PHP 8.3+</strong></p>'
         . '<p>This server is running <code>' . htmlspecialchars($current, ENT_QUOTES, 'UTF-8') . '</code>.</p>'
         . '<p class="hint">Update PHP in your hosting panel or switch the site to PHP 8.3+, then reload this page.</p>'
-        . '</div></body></html>';
+        . '<pre style="white-space:pre-wrap">' . htmlspecialchars($commands, ENT_QUOTES, 'UTF-8') . '</pre>'
+        . '<a href="install.php">Check again</a></div></body></html>';
     exit(1);
 }
 
 const CMS_GITHUB_REPO = 'lnked/hcms';
-const CMS_MIN_PHP = '8.3.0';
 
-$root = __DIR__;
-$lock = $root . '/storage/installed.lock';
 // src/autoload.php resolves Cms\* without vendor/; only a pre-download tree
 // (src/ not fetched yet) has to fall back to the Composer autoloader.
 $autoload = is_file($root . '/src/autoload.php')
@@ -71,7 +197,7 @@ $action = $_GET['action'] ?? null;
 /** @var array<string, mixed>|null $requestBody */
 $requestBody = null;
 
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && function_exists('json_decode')) {
     $decoded = json_decode((string) file_get_contents('php://input'), true);
     if (is_array($decoded)) {
         $requestBody = $decoded;
@@ -111,7 +237,9 @@ function cms_install_send(int $status, array $payload)
 {
     http_response_code($status);
     header('Content-Type: application/json; charset=utf-8');
-    echo json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    echo function_exists('json_encode')
+        ? json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE)
+        : '{"error":{"code":"REQUIREMENTS_FAILED","message":"Enable json_encode in PHP settings."}}';
     exit;
 }
 
@@ -122,13 +250,27 @@ function cms_install_send(int $status, array $payload)
  */
 function cms_install_api(string $root, string $autoload, string $lock, string $action, ?array $requestBody = null)
 {
+    // File system warnings must not corrupt the JSON response on shared hosting.
+    set_error_handler(static function (int $level, string $message): bool {
+        if ((error_reporting() & $level) === 0) {
+            return false;
+        }
+
+        throw new RuntimeException($message);
+    }, E_WARNING);
     try {
+        if ($action !== 'status') {
+            $report = RequirementsChecker::check($root);
+            if (!$report['ok']) {
+                cms_install_block($report);
+            }
+        }
         $force = is_array($requestBody) && !empty($requestBody['force']);
 
         if (is_file($autoload)) {
             require $autoload;
             if (!class_exists(Cms\Core\Paths::class)) {
-                cms_install_send(500, ['error' => [
+                cms_install_send(409, ['error' => [
                     'code' => 'BROKEN_INSTALL',
                     'message' => 'src/ is incomplete — run php scripts/restore.php diagnose',
                 ]]);
@@ -165,12 +307,7 @@ function cms_install_api(string $root, string $autoload, string $lock, string $a
         }
 
         if ($action === 'status') {
-            cms_install_send(200, [
-                'installed' => is_file($lock),
-                'srcReady' => is_file($root . '/src/bootstrap.php'),
-                'version' => is_file($root . '/VERSION') ? trim((string) file_get_contents($root . '/VERSION')) : '0.0.0',
-                'requirements' => cms_install_requirements($root),
-            ]);
+            cms_install_send(200, cms_install_status($root, RequirementsChecker::check($root)));
         }
 
         if ($action === 'download') {
@@ -197,21 +334,41 @@ function cms_install_api(string $root, string $autoload, string $lock, string $a
 }
 
 /**
+ * @param array<string, mixed> $report
  * @return array<string, mixed>
  */
-function cms_install_requirements(string $root): array
+function cms_install_status(string $root, array $report): array
 {
-    $checks = [
-        'php' => version_compare(PHP_VERSION, CMS_MIN_PHP, '>='),
-        'pdo_mysql' => extension_loaded('pdo_mysql'),
-        'json' => extension_loaded('json'),
-        'mbstring' => extension_loaded('mbstring'),
-        'zip' => class_exists(ZipArchive::class),
-        'http' => function_exists('curl_init') || (bool) ini_get('allow_url_fopen'),
-        'writable' => is_writable($root),
-    ];
+    $name = basename($root);
+    $inside = RequirementsChecker::isWebRoot($name);
 
-    return ['ok' => !in_array(false, $checks, true), 'phpVersion' => PHP_VERSION, 'checks' => $checks];
+    return [
+        'installed' => is_file($root . '/storage/installed.lock'),
+        'srcReady' => is_file($root . '/src/bootstrap.php'),
+        'version' => is_file($root . '/VERSION') ? trim((string) @file_get_contents($root . '/VERSION')) : '0.0.0',
+        'requirements' => $report,
+        'installRootName' => $name,
+        'insideWebRoot' => $inside,
+        'suggestedPublicDir' => $inside ? $name : 'public',
+    ];
+}
+
+/**
+ * @param array<string, mixed> $report
+ * @return never
+ */
+function cms_install_block(array $report)
+{
+    $failed = [];
+    foreach ($report['details'] as $row) {
+        if (!$row['ok'] && $row['severity'] === 'required') {
+            $failed[] = $row['label'] . ': ' . $row['actual'] . '. ' . $row['remediation']['hosting'];
+        }
+    }
+    cms_install_send(422, [
+        'error' => ['code' => 'REQUIREMENTS_FAILED', 'message' => implode(' ', $failed)],
+        'requirements' => $report,
+    ]);
 }
 
 /** @return never */
@@ -238,7 +395,9 @@ function cms_install_inline_download(string $root, bool $force = false)
         throw new RuntimeException('Cannot create storage');
     }
     $tmp = $storage . '/cms-' . $version . '.zip';
-    file_put_contents($tmp, cms_install_http($zipUrl));
+    if (file_put_contents($tmp, cms_install_http($zipUrl)) === false) {
+        throw new RuntimeException('Cannot write archive to ' . $tmp);
+    }
     $actual = hash_file('sha256', $tmp);
     if ($actual === false || $expected === '' || !hash_equals($expected, $actual)) {
         @unlink($tmp);
@@ -251,7 +410,9 @@ function cms_install_inline_download(string $root, bool $force = false)
 
         throw new RuntimeException('Unable to open archive');
     }
-    $zip->extractTo($root);
+    if (!$zip->extractTo($root)) {
+        throw new RuntimeException('Cannot extract archive to ' . $root);
+    }
     $zip->close();
     @unlink($tmp);
 
@@ -271,7 +432,7 @@ function cms_install_http(string $url): string
         $headers[] = 'Accept: application/octet-stream';
     }
 
-    if (function_exists('curl_init')) {
+    if (RequirementsChecker::hasCurl()) {
         $ch = curl_init($url);
         if ($ch === false) {
             throw new RuntimeException('curl_init failed');
@@ -284,7 +445,6 @@ function cms_install_http(string $url): string
         ]);
         $body = curl_exec($ch);
         $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        curl_close($ch);
         if (!is_string($body) || $code >= 400) {
             throw new RuntimeException(
                 'Download failed: ' . $url
@@ -438,6 +598,13 @@ function cms_install_html(): string
     .check.ok .dot { background: var(--ok); }
     .check.fail .dot { background: var(--err); }
     .check.fail { color: var(--err); }
+    .check.warn .dot { background: #946000; }
+    .check.warn { color: #805100; }
+    .check { align-items: flex-start; overflow-wrap: anywhere; }
+    .check details { margin-top: 5px; color: var(--ink-soft); }
+    .check summary { cursor: pointer; }
+    .check code { display: block; margin: 5px 0; }
+    .check a { color: inherit; }
     label {
       display: block;
       font-size: 13px;
@@ -717,10 +884,11 @@ function cms_install_html(): string
     <div class="panel">
       <div id="s0" class="step active">
         <h2>System check</h2>
-        <div id="req" class="checks"></div>
+        <div id="req" class="checks" aria-live="polite"></div>
+        <button type="button" id="btnCheck" class="secondary">Check again</button>
         <div class="row-actions">
-          <button type="button" id="btnDownload">Download latest / continue</button>
-          <button type="button" id="btnForceDl" class="secondary" style="display:none">Re-download files</button>
+          <button type="button" id="btnDownload" disabled>Download latest / continue</button>
+          <button type="button" id="btnForceDl" disabled class="secondary" style="display:none">Re-download files</button>
         </div>
         <div id="dlProgress" class="progress-wrap">
           <div class="progress-track"><div id="dlFill" class="progress-fill"></div></div>
@@ -834,15 +1002,6 @@ function cms_install_html(): string
   <div id="toast" class="toast" role="status">Copied</div>
   <script>
     const $ = (id) => document.getElementById(id);
-    const reqLabels = {
-      php: 'PHP 8.3+',
-      pdo_mysql: 'PDO MySQL',
-      json: 'JSON',
-      mbstring: 'mbstring',
-      zip: 'ZipArchive',
-      http: 'HTTP downloads',
-      writable: 'Writable directory'
-    };
     let wizardStep = 0;
     let reqOk = false;
     let progressTimer = null;
@@ -907,7 +1066,7 @@ function cms_install_html(): string
       });
       let data = {};
       try { data = await res.json(); } catch (_) {}
-      if (!res.ok) {
+      if (!res.ok || data.error) {
         const msg = data.error?.message || data.error || 'Request failed';
         const err = new Error(typeof msg === 'string' ? msg : 'Request failed');
         err.code = data.error?.code || '';
@@ -1030,18 +1189,42 @@ function cms_install_html(): string
       return Object.keys(errors).length === 0;
     }
 
-    function renderRequirements(checks) {
-      const order = ['php', 'pdo_mysql', 'json', 'mbstring', 'zip', 'http', 'writable'];
-      $('req').innerHTML = order.map((k) => {
-        const ok = !!(checks && checks[k]);
-        return `<div class="check ${ok ? 'ok' : 'fail'}"><span class="dot">${ok ? '✓' : '!'}</span><span>${reqLabels[k] || k}</span></div>`;
-      }).join('');
-      reqOk = order.every((k) => !!(checks && checks[k]));
-      $('btnDownload').disabled = !reqOk;
-      if (!reqOk) {
-        $('dlLog').className = 'status err';
-        $('dlLog').textContent = 'Fix failed requirements before continuing.';
+    function renderRequirements(report) {
+      const platforms = { debian: 'Debian/Ubuntu', rhel: 'RHEL/Fedora', alpine: 'Alpine', macos: 'macOS' };
+      $('req').replaceChildren();
+      for (const row of Object.values(report.details)) {
+        const item = document.createElement('div');
+        item.className = 'check ' + (row.ok ? 'ok' : row.severity === 'optional' ? 'warn' : 'fail');
+        const dot = document.createElement('span');
+        dot.className = 'dot';
+        dot.textContent = row.ok ? '✓' : '!';
+        const text = document.createElement('div');
+        text.textContent = row.label + ' (' + row.severity + ') — ' + row.actual;
+        if (!row.ok) {
+          const hint = document.createElement('div');
+          hint.textContent = [row.impact, row.remediation.hosting].filter(Boolean).join(' ');
+          const fixes = document.createElement('details');
+          const summary = document.createElement('summary');
+          summary.textContent = 'Server commands and documentation';
+          fixes.append(summary);
+          for (const [key, name] of Object.entries(platforms)) {
+            const command = document.createElement('code');
+            command.textContent = name + ': ' + row.remediation[key];
+            fixes.append(command);
+          }
+          const link = document.createElement('a');
+          link.href = row.docs;
+          link.textContent = 'Installation guide';
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          fixes.append(link);
+          text.append(hint, fixes);
+        }
+        item.append(dot, text);
+        $('req').append(item);
       }
+      reqOk = report.ok;
+      $('btnDownload').disabled = $('btnForceDl').disabled = !reqOk;
     }
 
     function friendlyDownloadError(msg) {
@@ -1052,6 +1235,8 @@ function cms_install_html(): string
     }
 
     async function doDownload(force = false) {
+      if (!reqOk) return;
+      $('btnCheck').disabled = true;
       $('dlLog').textContent = '';
       $('dlLog').className = 'status muted';
       $('dlRetryWrap').style.display = 'none';
@@ -1068,6 +1253,12 @@ function cms_install_html(): string
         ]);
         if (!force) {
           const status = await api('status');
+          if (!status.requirements.ok) {
+            clearInterval(progressTimer);
+            resetProgress('dlProgress', 'dlFill', 'dlLabel');
+            renderRequirements(status.requirements);
+            return;
+          }
           if (status.srcReady) {
             clearInterval(progressTimer);
             setProgress('dlProgress', 'dlFill', 'dlLabel', 100, 'Files already present');
@@ -1100,6 +1291,8 @@ function cms_install_html(): string
         $('btnDownload').disabled = !reqOk;
         $('btnForceDl').disabled = !reqOk;
         $('btnRetry').disabled = false;
+      } finally {
+        $('btnCheck').disabled = false;
       }
     }
 
@@ -1175,22 +1368,31 @@ function cms_install_html(): string
 
     $('appUrl').value = location.origin;
 
-    api('status').then((s) => {
-      renderRequirements(s.requirements?.checks || {});
-      if (s.installed) { location.href = '/admin'; return; }
-      if (s.suggestedPublicDir) {
-        $('appPublicDir').value = s.suggestedPublicDir;
+    async function checkAgain() {
+      reqOk = false;
+      $('btnDownload').disabled = $('btnForceDl').disabled = $('btnCheck').disabled = true;
+      $('dlRetryWrap').style.display = 'none';
+      $('dlLog').textContent = '';
+      try {
+        const s = await api('status');
+        if (s.installed) { location.href = '/admin'; return; }
+        renderRequirements(s.requirements);
+        if (s.suggestedPublicDir) $('appPublicDir').value = s.suggestedPublicDir;
+        $('btnForceDl').style.display = s.srcReady ? '' : 'none';
+        $('btnDownload').textContent = s.srcReady ? 'Continue' : 'Download latest / continue';
+        if (s.srcReady && reqOk) {
+          $('dlLog').className = 'status ok';
+          $('dlLog').textContent = 'Files already present — continue, or re-download to refresh.';
+        }
+      } catch (e) {
+        $('req').textContent = e.message;
+      } finally {
+        $('btnCheck').disabled = false;
       }
-      if (s.srcReady) {
-        $('dlLog').className = 'status ok';
-        $('dlLog').textContent = 'Files already present — continue, or re-download to refresh.';
-        $('btnForceDl').style.display = '';
-        $('btnDownload').textContent = 'Continue';
-      }
-    }).catch((e) => {
-      $('req').innerHTML = `<div class="check fail"><span class="dot">!</span><span>${e.message}</span></div>`;
-      $('btnDownload').disabled = true;
-    });
+    }
+
+    $('btnCheck').onclick = checkAgain;
+    checkAgain();
 
     $('btnDownload').onclick = () => doDownload(false);
     $('btnForceDl').onclick = () => doDownload(true);
@@ -1212,9 +1414,18 @@ function cms_install_html(): string
         $('dbMsg').textContent = e.message;
       }
     };
-    $('btnDb').onclick = () => {
+    $('btnDb').onclick = async () => {
       if (!validateDatabase()) return;
-      setWizardStep(2);
+      $('btnDb').disabled = true;
+      try {
+        await api('test-connection', { database: db() });
+        setWizardStep(2);
+      } catch (e) {
+        $('dbMsg').className = 'status err';
+        $('dbMsg').textContent = e.message;
+      } finally {
+        $('btnDb').disabled = false;
+      }
     };
     $('btnApp').onclick = () => {
       if (!validateApplication()) return;

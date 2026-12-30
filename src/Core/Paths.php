@@ -100,7 +100,7 @@ final class Paths
      */
     public static function isKnownWebRootName(string $name): bool
     {
-        return \in_array($name, ['public', 'public_html', 'www', 'htdocs'], true);
+        return RequirementsChecker::isWebRoot($name);
     }
 
     private static function detectPublicDir(string $root): string

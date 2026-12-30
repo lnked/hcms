@@ -150,8 +150,8 @@ final class ImageProcessor
     private function load(string $path): \GdImage
     {
         // Without GD every call below would die with "undefined function"; say why instead.
-        if (!\extension_loaded('gd')) {
-            throw new RuntimeException('PHP extension gd is required for image transforms');
+        if (!\function_exists('imagecreatetruecolor')) {
+            throw new InvalidArgumentException('PHP extension gd is required for image transforms');
         }
         if (!is_file($path)) {
             throw new InvalidArgumentException('Image file not found');
