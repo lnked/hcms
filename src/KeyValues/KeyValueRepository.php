@@ -35,13 +35,17 @@ final class KeyValueRepository
     }
 
     /**
+     * @param list<string>|null $keys
      * @return list<array<string, mixed>>
      */
-    public function listAll(): array
+    public function listAll(?array $keys = null): array
     {
-        return $this->db->select(
-            'SELECT entry_key, value_json FROM cms_key_values ORDER BY entry_key ASC',
-        );
+        $sql = 'SELECT entry_key, value_json FROM cms_key_values';
+        if ($keys !== null && $keys !== []) {
+            $sql .= ' WHERE entry_key IN (' . implode(',', array_fill(0, \count($keys), '?')) . ')';
+        }
+
+        return $this->db->select($sql . ' ORDER BY entry_key ASC', $keys ?? []);
     }
 
     /**

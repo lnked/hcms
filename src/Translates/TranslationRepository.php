@@ -111,11 +111,17 @@ final class TranslationRepository
     }
 
     /**
+     * @param list<string>|null $keys
      * @return list<array<string, mixed>>
      */
-    public function allRows(): array
+    public function allRows(?array $keys = null): array
     {
-        return $this->db->select('SELECT * FROM cms_translations ORDER BY translation_key ASC');
+        $sql = 'SELECT * FROM cms_translations';
+        if ($keys !== null && $keys !== []) {
+            $sql .= ' WHERE translation_key IN (' . implode(',', array_fill(0, \count($keys), '?')) . ')';
+        }
+
+        return $this->db->select($sql . ' ORDER BY translation_key ASC', $keys ?? []);
     }
 
     public function maxUpdatedAt(): ?string

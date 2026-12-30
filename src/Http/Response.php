@@ -88,6 +88,25 @@ final class Response
         return new self($this->status, $this->body, $headers + $this->headers);
     }
 
+    /**
+     * @param array<string, string> $headers
+     */
+    public static function publicDictionary(
+        Request $request,
+        string $body,
+        array $headers = ['Cache-Control' => 'public, max-age=30'],
+        bool $useEtag = true,
+    ): self {
+        if ($useEtag) {
+            $headers['ETag'] = '"' . hash('sha256', $body) . '"';
+            if (trim($request->header('If-None-Match') ?? '') === $headers['ETag']) {
+                return new self(304, '', $headers);
+            }
+        }
+
+        return new self(200, $body, ['Content-Type' => 'application/json; charset=utf-8'] + $headers);
+    }
+
     public function send(): void
     {
         http_response_code($this->status);

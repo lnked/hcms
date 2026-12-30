@@ -42,13 +42,17 @@ final class FeatureFlagRepository
     }
 
     /**
+     * @param list<string>|null $keys
      * @return list<array<string, mixed>>
      */
-    public function listEnabled(): array
+    public function listEnabled(?array $keys = null): array
     {
-        return $this->db->select(
-            'SELECT * FROM cms_feature_flags WHERE enabled = 1 ORDER BY flag_key ASC',
-        );
+        $sql = 'SELECT * FROM cms_feature_flags WHERE enabled = 1';
+        if ($keys !== null && $keys !== []) {
+            $sql .= ' AND flag_key IN (' . implode(',', array_fill(0, \count($keys), '?')) . ')';
+        }
+
+        return $this->db->select($sql . ' ORDER BY flag_key ASC', $keys ?? []);
     }
 
     /**

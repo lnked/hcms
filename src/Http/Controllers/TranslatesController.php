@@ -246,22 +246,9 @@ final class TranslatesController
             return Response::error('VALIDATION_ERROR', $e->getMessage(), 422);
         }
 
-        $etag = $this->translates->etag();
-        $ifNoneMatch = $request->header('If-None-Match');
-        if (\is_string($ifNoneMatch) && trim($ifNoneMatch) === $etag) {
-            return new Response(304, '', [
-                'ETag' => $etag,
-                'Cache-Control' => 'public, max-age=30',
-            ]);
-        }
-
         $body = json_encode(['data' => $map], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{"data":{}}';
 
-        return new Response(200, $body, [
-            'Content-Type' => 'application/json; charset=utf-8',
-            'ETag' => $etag,
-            'Cache-Control' => 'public, max-age=30',
-        ]);
+        return Response::publicDictionary($request, $body);
     }
 
     /**

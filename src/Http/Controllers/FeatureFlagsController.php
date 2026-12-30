@@ -155,28 +155,15 @@ final class FeatureFlagsController
         $keys = $this->parseKeys($request);
         $subject = $this->parseSubject($request);
         $result = $this->flags->publicMap($keys, $subject);
-        $map = $result['map'];
-        $etag = $this->flags->etag($result['subject']);
-        $cacheControl = $result['hasAb'] ? 'private, no-store' : 'public, max-age=30';
-        $ifNoneMatch = $request->header('If-None-Match');
-        if (\is_string($ifNoneMatch) && trim($ifNoneMatch) === $etag) {
-            return new Response(304, '', [
-                'ETag' => $etag,
-                'Cache-Control' => $cacheControl,
-            ]);
-        }
-
-        $body = json_encode(['data' => $map], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{"data":{}}';
-        $headers = [
-            'Content-Type' => 'application/json; charset=utf-8',
-            'ETag' => $etag,
-            'Cache-Control' => $cacheControl,
-        ];
+        $body = json_encode(['data' => $result['map']], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{"data":{}}';
         if ($result['hasAb']) {
-            $headers['Vary'] = 'X-Flag-Subject';
+            return Response::publicDictionary($request, $body, [
+                'Cache-Control' => 'private, no-store',
+                'Vary' => 'X-Flag-Subject',
+            ], useEtag: $result['subject'] !== null);
         }
 
-        return new Response(200, $body, $headers);
+        return Response::publicDictionary($request, $body);
     }
 
     private function parseSubject(Request $request): ?string

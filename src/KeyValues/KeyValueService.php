@@ -172,7 +172,7 @@ final class KeyValueService
      */
     public function publicMap(?array $keys = null): array
     {
-        $rows = $this->entries->listAll();
+        $rows = $this->entries->listAll($keys);
         $out = [];
         $filter = null;
         if ($keys !== null && $keys !== []) {

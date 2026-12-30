@@ -142,23 +142,11 @@ final class KeyValuesController
 
         $keys = $this->parseKeys($request);
         $map = $this->entries->publicMap($keys);
-        $etag = $this->entries->etag();
-        $ifNoneMatch = $request->header('If-None-Match');
-        if (\is_string($ifNoneMatch) && trim($ifNoneMatch) === $etag) {
-            return new Response(304, '', [
-                'ETag' => $etag,
-                'Cache-Control' => 'public, max-age=30',
-            ]);
-        }
 
         // Public body is the bare map { [key]: value } — no data wrapper.
         $body = json_encode($map, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}';
 
-        return new Response(200, $body, [
-            'Content-Type' => 'application/json; charset=utf-8',
-            'ETag' => $etag,
-            'Cache-Control' => 'public, max-age=30',
-        ]);
+        return Response::publicDictionary($request, $body);
     }
 
     /**

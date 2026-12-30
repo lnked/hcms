@@ -150,6 +150,12 @@ POST /api/integrations/email/{slug}
 Requires Bearer API token with Email `integrationGrant` (or admin token).  
 Full setup + examples: [integrations-email.md](./integrations-email.md).
 
+## Public dictionary caching
+
+For GET requests to `/api/kv`, `/api/features`, `/api/translates` and their aliases, the ETag identifies the returned JSON bytes.
+Send it in `If-None-Match` to receive an empty `304` when the representation is unchanged.
+Random A/B assignments without a subject return `200` without an ETag.
+
 ## Feature flags
 
 Admin (`settings.write` / section `feature-flags`):
@@ -179,6 +185,7 @@ crc32(flagKey + "\0" + subject) % 100 < rolloutPercent  →  true
 ```
 
 Stable subject via `?subject=` / `?sid=` or header `X-Flag-Subject` (max 128 chars). Without subject, assignment is random per request (non-sticky). Responses with any A/B flag use `Cache-Control: private, no-store` and `Vary: X-Flag-Subject`.
+
 ## Translates
 
 Admin (section `translates`):

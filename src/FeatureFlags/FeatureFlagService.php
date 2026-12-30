@@ -165,7 +165,7 @@ final class FeatureFlagService
      */
     public function publicMap(?array $keys = null, ?string $subject = null): array
     {
-        $rows = $this->flags->listEnabled();
+        $rows = $this->flags->listEnabled($keys);
         $out = [];
         $hasAb = false;
         $filter = null;
