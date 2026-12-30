@@ -7,11 +7,14 @@ namespace Cms\Backup;
 use Cms\Core\Paths;
 use Cms\Core\Version;
 use Cms\Database\Connection;
+use DateTimeImmutable;
+use DateTimeZone;
 use RuntimeException;
 use Throwable;
 
 final class DataBackupService
 {
+    private const ID_TIME_FORMAT = 'Ymd\THis';
     private const DIRECTORY_MODE = 0755;
 
     private readonly BackupArchiver $archiver;
@@ -104,12 +107,35 @@ final class DataBackupService
         return $lock;
     }
 
+    private function nextBackupTimestamp(): int
+    {
+        $names = @scandir($this->backupsDir(), SCANDIR_SORT_DESCENDING);
+        if ($names === false) {
+            throw new RuntimeException('Cannot list backup directory');
+        }
+
+        // Retention always leaves the newest ID. Never fill gaps left by older
+        // generations: their ZIP names may still exist on remote providers.
+        $now = time();
+        $utc = new DateTimeZone('UTC');
+        foreach ($names as $name) {
+            if (preg_match('/^data-(\d{8}T\d{6})(?:\.zip)?$/D', $name, $matches) !== 1) {
+                continue;
+            }
+            $date = DateTimeImmutable::createFromFormat(self::ID_TIME_FORMAT, $matches[1], $utc);
+            if ($date !== false && $date->format(self::ID_TIME_FORMAT) === $matches[1]) {
+                return max($now, $date->getTimestamp() + 1);
+            }
+        }
+
+        return $now;
+    }
+
     private function reserveDirectory(): string
     {
         $this->assertWritable();
-        // Keep legacy IDs even when several jobs finish in the same UTC second.
-        for ($timestamp = time();; ++$timestamp) {
-            $id = 'data-' . gmdate('Ymd\THis', $timestamp);
+        for ($timestamp = $this->nextBackupTimestamp();; ++$timestamp) {
+            $id = $this->assertBackupId('data-' . gmdate(self::ID_TIME_FORMAT, $timestamp));
             $dir = $this->backupsDir() . '/' . $id;
             if (file_exists($dir . '.zip') || is_link($dir . '.zip')) {
                 continue;

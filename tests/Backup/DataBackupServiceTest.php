@@ -211,6 +211,54 @@ final class DataBackupServiceTest extends TestCase
         $this->assertArchive(self::NEXT);
     }
 
+    public function testRetentionDoesNotReuseRemoteKeysAfterDeletingOldestBackup(): void
+    {
+        touch($this->root . '/keep-one');
+        touch($this->root . '/upload');
+        file_put_contents($this->root . '/storage/backup.lock', (string) getmypid());
+        $this->create();
+        $this->create();
+        $this->create();
+        self::assertSame(
+            [self::FIRST . '.zip', self::NEXT . '.zip', 'data-20270101T000001.zip'],
+            file($this->root . '/uploads.log', FILE_IGNORE_NEW_LINES),
+        );
+        self::assertCount(1, glob($this->backups . '/*.zip'));
+        $this->assertArchive('data-20270101T000001');
+    }
+
+    public function testRotationKeepsLastTwoGenerationsWhenWallClockDoesNotAdvance(): void
+    {
+        touch($this->root . '/keep-two');
+        $generations = ['one', 'two', 'three', 'four', 'five'];
+        foreach ($generations as $generation) {
+            file_put_contents($this->root . '/storage/uploads/generation', $generation);
+            $this->create();
+        }
+        $remaining = [];
+        foreach (glob($this->backups . '/*.zip') as $archive) {
+            $zip = new ZipArchive();
+            self::assertTrue($zip->open($archive, ZipArchive::CHECKCONS));
+            $remaining[] = $zip->getFromName('uploads/generation');
+            $zip->close();
+        }
+        self::assertSame(['four', 'five'], $remaining);
+    }
+
+    public function testIdExhaustionDoesNotWrapOrRemoveExistingArchives(): void
+    {
+        $last = $this->backups . '/data-99991231T235959.zip';
+        file_put_contents($last, 'last');
+        [$code, $response] = $this->runWorker('cli');
+        self::assertSame(1, $code, $response);
+        self::assertSame('last', file_get_contents($last));
+        self::assertSame([$last], glob($this->backups . '/*'));
+        unlink($last);
+        touch($this->backups . '/data-99991232T235959.zip');
+        $this->create();
+        $this->assertArchive(self::FIRST);
+    }
+
     public function testCrashReleasesLockAndRetrySkipsUnfinishedDirectory(): void
     {
         touch($this->root . '/pause-dump');
@@ -244,7 +292,10 @@ final class DataBackupServiceTest extends TestCase
         $this->create();
         self::assertSame('previous archive', file_get_contents($orphan));
         self::assertDirectoryDoesNotExist($this->backups . '/' . $future);
-        $this->assertArchive(self::NEXT);
+        $this->assertArchive('data-20300101T000001');
+        $manifest = $this->backups . '/data-20300101T000001/manifest.json';
+        $data = json_decode((string) file_get_contents($manifest), true);
+        self::assertSame('2026-12-31T23:59:59+00:00', $data['createdAt']);
     }
 
     /** @return iterable<string, array{string}> */

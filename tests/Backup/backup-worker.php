@@ -58,11 +58,15 @@ final class BackupTestConnection
     /** @return array<string, string> */
     public function selectOne(string $sql): array
     {
+        if (is_file('keep-two')) {
+            return ['value_json' => '{"retention":2}'];
+        }
+
         return ['value_json' => is_file('keep-one') ? '{"retention":1}' : '{}'];
     }
 }
 
-$push = is_file('invalid-utf8');
+$push = is_file('invalid-utf8') || is_file('upload');
 class_alias(\Cms\Tests\Backup\BackupTestDriverFactory::class, RemoteDriverFactory::class);
 class_alias(BackupTestConnection::class, Connection::class);
 if ($argv[1] === 'cli') {
