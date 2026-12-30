@@ -29,6 +29,28 @@ DELETE /admin/api/fields/:id
 
 Built-in types: string, text, richtext, integer, float, boolean, date, datetime, email, url, uuid, json, enum, slug, image, file, relation, blocks.
 
+### Relations
+
+For a `relation` field, set `config.relatedSlug` to the target resource slug.
+`config.cardinality` defaults to `manyToOne`. The optional `config.labelField` selects
+the target field used for display (schema default: `id`).
+
+| `cardinality` | Other required `config` keys | Storage |
+| --- | --- | --- |
+| `manyToOne` | `relatedSlug` | Indexed `BIGINT UNSIGNED` column holding the target ID |
+| `oneToOne` | `relatedSlug` | `BIGINT UNSIGNED` column with a `UNIQUE` index |
+| `oneToMany` | `relatedSlug`, `foreignKey` | Virtual inverse relation with no local column. The server enforces `writable: false`. |
+| `manyToMany` | `relatedSlug` | Join table `res_{ownerSlug}_{field}` with `left_id` (owner) and `right_id` (target) |
+
+For example, if `articles.author_id` points to `authors`, define the inverse field
+on `authors` with `{ "cardinality": "oneToMany", "relatedSlug": "articles", "foreignKey": "author_id" }`
+in `config`. Change the link by writing `author_id` on the article.
+
+Publish the target before saving a relation through the admin field endpoints.
+A missing or unpublished target returns `422` with an `error.fields` key of
+`fields.<index>.config.relatedSlug` for `PUT` or `config.relatedSlug` for `POST` and `PATCH`.
+Package import reports these targets in `warnings` so resources can be imported in any order.
+
 ### Blocks
 
 `config.components` maps component type → nested field specs. Legacy form is a bare array; preferred form includes a label:
@@ -73,4 +95,12 @@ Admin UI: unknown plugin types use a JSON config editor and a JSON/text value co
 
 Publish / `POST /admin/api/resources/:id/migrate` creates or alters `res_{slug}` from the field schema.
 
-Destructive ops (`drop_field`, `change_type`) require `{ "confirmDestructive": true }`.
+Both publish and migrate check the full plan for the resource before any DDL.
+If the plan contains `drop_field`, `change_type` or `drop_m2m_join` (deleting a join
+table and its links), the request requires `{ "confirmDestructive": true }`.
+
+With confirmation omitted or false, a destructive plan returns `422 VALIDATION_ERROR`.
+No steps run, including non-destructive ones, and `schema_version` stays unchanged.
+Previously saved field definitions remain in place. Review the schema before retrying
+with confirmation. Once execution starts, MySQL DDL can commit individual steps
+even if a later step fails.
