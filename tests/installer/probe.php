@@ -41,7 +41,7 @@ if ($target === 'installed') {
 verify($hasSource === $status['srcReady'], 'Unexpected source state');
 if (!$hasSource) {
     file_put_contents($site . '/before', json_encode($report, JSON_THROW_ON_ERROR));
-} elseif (!in_array($target, ['readonly', 'offline', 'no-json', 'no-executable'], true)) {
+} elseif (!in_array($target, ['destination', 'readonly', 'offline', 'no-json', 'no-executable'], true)) {
     verify(file_get_contents($site . '/before') === json_encode($report, JSON_THROW_ON_ERROR), 'Changed after src download');
 }
 switch ($target) {
@@ -65,6 +65,9 @@ switch ($target) {
     case 'old-php':
         $page = request('', 422);
         verify(!$checks['php'] && str_contains($page, 'apt install') && !str_contains($page, 'btnDownload'), 'Expected PHP upgrade screen');
+        break;
+    case 'destination':
+        verify(!$checks['writable'] && in_array($site . '/storage', $details['writable']['paths'], true), 'Missing destination storage path');
         break;
     case 'readonly':
         verify(!$checks['writable'] && in_array($site, $details['writable']['paths'], true)

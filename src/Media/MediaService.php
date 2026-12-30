@@ -459,7 +459,12 @@ HTACCESS;
         }
         $this->assertRaster($row);
         if ($sizes !== []) {
-            $this->images->assertAvailable();
+            $outputMime = MediaFieldConfig::encodeFormatToMime($encodeFormat);
+            $this->images->assertCanRegenerate(
+                $this->absolutePath($row),
+                $outputMime ?? (string) $row['mime'],
+                $outputMime !== null,
+            );
         }
         $this->maybeReencode($mediaId, $encodeFormat);
 
@@ -556,7 +561,7 @@ HTACCESS;
         }
 
         $outputMime = MediaFieldConfig::encodeFormatToMime($encodeFormat) ?? (string) $row['mime'];
-        $this->assertEncodeAvailable($outputMime);
+        $this->images->assertEncodeAvailable($outputMime);
 
         $absolute = $this->absolutePath($row);
         $baked = $this->images->bake($absolute, $edit, $outputMime);
@@ -642,7 +647,7 @@ HTACCESS;
             'png' => 'image/png',
             default => $mime,
         };
-        $this->assertEncodeAvailable($outputMime);
+        $this->images->assertEncodeAvailable($outputMime);
 
         $maxWidth = isset($opts['maxWidth']) && is_numeric($opts['maxWidth']) && (int) $opts['maxWidth'] > 0
             ? (int) $opts['maxWidth']
@@ -1037,16 +1042,6 @@ HTACCESS;
         ];
     }
 
-    private function assertEncodeAvailable(string $outputMime): void
-    {
-        if ($outputMime === 'image/webp' && !\function_exists('imagewebp')) {
-            throw new InvalidArgumentException('WebP encoding is not available on this server');
-        }
-        if ($outputMime === 'image/avif' && !\function_exists('imageavif')) {
-            throw new InvalidArgumentException('AVIF encoding is not available on this server (need GD with libavif)');
-        }
-    }
-
     /**
      * Re-encode the master in place when the field asks for a storage format.
      *
@@ -1058,7 +1053,7 @@ HTACCESS;
         if ($outputMime === null) {
             return;
         }
-        $this->assertEncodeAvailable($outputMime);
+        $this->images->assertEncodeAvailable($outputMime);
 
         $row = $this->findRow($mediaId);
         if ($row === null) {

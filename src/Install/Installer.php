@@ -506,10 +506,9 @@ final class Installer
         if ($projectRoot === $webRoot || $projectRoot === '/' || $projectRoot === '.') {
             throw new RuntimeException('Cannot place project files above ' . $publicDir . ' (no parent directory)');
         }
-        if (!is_dir($projectRoot) || !is_writable($projectRoot)) {
-            throw new RuntimeException(
-                'Parent of ' . $publicDir . ' must be writable to store non-public CMS files',
-            );
+        $access = $this->requirements()['details']['writable'];
+        if (!$access['ok']) {
+            throw new RuntimeException($access['actual'] . '. ' . $access['remediation']['hosting']);
         }
 
         $nestedPublic = $webRoot . '/public';

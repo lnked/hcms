@@ -144,7 +144,41 @@ final class ImageProcessor
         ];
     }
 
-    public function assertAvailable(): void
+    /** Verify the actual input bytes before existing variants are removed. */
+    public function assertCanRegenerate(string $path, string $outputMime, bool $convertMaster): void
+    {
+        $this->load($path);
+        $this->assertEncodeAvailable($outputMime);
+        if ($convertMaster) {
+            // Variants are decoded from the newly converted master.
+            $this->codec($outputMime, true);
+        }
+    }
+
+    public function assertEncodeAvailable(string $mime): void
+    {
+        $this->codec($mime, false);
+    }
+
+    private function codec(string $mime, bool $decode): callable
+    {
+        $format = match (strtolower(trim(explode(';', $mime)[0]))) {
+            'image/jpeg', 'image/jpg' => 'jpeg',
+            'image/png' => 'png',
+            'image/gif' => 'gif',
+            'image/webp' => 'webp',
+            'image/avif' => 'avif',
+            default => throw new InvalidArgumentException('Unsupported GD image format'),
+        };
+        $function = ($decode ? 'imagecreatefrom' : 'image') . $format;
+        if (!\function_exists($function)) {
+            throw new InvalidArgumentException('GD ' . $function . ' is unavailable on this server');
+        }
+
+        return $function;
+    }
+
+    private function assertAvailable(): void
     {
         // Without GD every call below would die with "undefined function"; say why instead.
         if (!\function_exists('imagecreatetruecolor')) {
@@ -158,19 +192,12 @@ final class ImageProcessor
         if (!is_file($path)) {
             throw new InvalidArgumentException('Image file not found');
         }
-        $info = @getimagesize($path);
-        if (!\is_array($info)) {
+        $mime = $this->detectMime($path);
+        if ($mime === null) {
             throw new InvalidArgumentException('Unsupported or corrupt image');
         }
-        $type = $info[2];
-        $img = match ($type) {
-            IMAGETYPE_JPEG => @imagecreatefromjpeg($path),
-            IMAGETYPE_PNG => @imagecreatefrompng($path),
-            IMAGETYPE_GIF => @imagecreatefromgif($path),
-            IMAGETYPE_WEBP => \function_exists('imagecreatefromwebp') ? @imagecreatefromwebp($path) : false,
-            IMAGETYPE_AVIF => \function_exists('imagecreatefromavif') ? @imagecreatefromavif($path) : false,
-            default => false,
-        };
+        $decoder = $this->codec($mime, true);
+        $img = @$decoder($path);
         if ($img === false) {
             throw new InvalidArgumentException('Failed to decode image (SVG and some formats cannot be transformed)');
         }
@@ -412,18 +439,14 @@ final class ImageProcessor
 
         ob_start();
         $ok = match ($mime) {
-            'image/png' => imagepng($img, null, $pngLevel),
-            'image/gif' => imagegif($img),
-            'image/webp' => \function_exists('imagewebp')
-                ? imagewebp($img, null, $webpQ)
-                : false,
-            'image/avif' => \function_exists('imageavif')
-                ? imageavif($img, null, $avifQ)
-                : false,
-            'image/jpeg', 'image/jpg' => imagejpeg($img, null, $jpegQ),
+            'image/png' => \function_exists('imagepng') && imagepng($img, null, $pngLevel),
+            'image/gif' => \function_exists('imagegif') && imagegif($img),
+            'image/webp' => \function_exists('imagewebp') && imagewebp($img, null, $webpQ),
+            'image/avif' => \function_exists('imageavif') && imageavif($img, null, $avifQ),
+            'image/jpeg', 'image/jpg' => \function_exists('imagejpeg') && imagejpeg($img, null, $jpegQ),
             default => false,
         };
-        if ($ok === false) {
+        if ($ok === false && \function_exists('imagejpeg')) {
             $ok = imagejpeg($img, null, $jpegQ);
             $mime = 'image/jpeg';
         }

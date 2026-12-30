@@ -15,19 +15,24 @@ $db = new Connection(new PDO('sqlite::memory:'));
 $db->execRaw('CREATE TABLE cms_media (id INTEGER, parent_id INTEGER, source_id INTEGER, uploaded_by INTEGER, mime TEXT, disk_path TEXT)');
 $db->execRaw('CREATE TABLE cms_media_refs (media_id INTEGER, resource_id INTEGER)');
 $db->execRaw("INSERT INTO cms_media VALUES (1,NULL,NULL,NULL,'image/png','cover.png'),(2,1,NULL,NULL,'image/png','small.png')");
-mkdir($root . '/storage/uploads');
+$format = $argv[2] ?? 'png';
+$db->execute('UPDATE cms_media SET mime = :mime WHERE id = 1', ['mime' => 'image/' . $format]);
+if (!is_dir($root . '/storage/uploads')) {
+    mkdir($root . '/storage/uploads');
+}
 $variant = $root . '/storage/uploads/small.png';
 file_put_contents($variant, 'existing');
-file_put_contents($root . '/storage/uploads/cover.png', 'original');
+$fixture = $root . '/fixture.' . $format;
+file_put_contents($root . '/storage/uploads/cover.png', is_file($fixture) ? file_get_contents($fixture) : 'original');
 $media = new MediaService($db, new Paths($root));
 try {
     $media->regenerateVariants(1, [['prefix' => 'small', 'position' => 'center', 'mode' => 'resize', 'width' => 10, 'height' => 10]]);
 
     throw new RuntimeException('Regeneration accepted without GD');
 } catch (InvalidArgumentException $e) {
-    if (!str_contains($e->getMessage(), 'gd') || !$db->selectOne('SELECT id FROM cms_media WHERE id = 2')
+    if (!str_contains(strtolower($e->getMessage()), 'gd') || !$db->selectOne('SELECT id FROM cms_media WHERE id = 2')
         || !is_file($variant) || file_get_contents($variant) !== 'existing') {
         throw new RuntimeException('Lost existing variant on GD failure', 0, $e);
     }
 }
-echo "variant preserved OK\n";
+echo "variant preserved ($format) OK\n";

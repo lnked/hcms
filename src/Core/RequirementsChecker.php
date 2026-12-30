@@ -36,12 +36,19 @@ final class RequirementsChecker
         if (self::isWebRoot(basename($root))) {
             $directories[] = \dirname($root);
         }
-        $storage = $root . '/storage';
-        if (@file_exists($storage) || @is_link($storage)) {
-            $directories[] = $storage;
+        // The installer merges storage into the parent on shared hosting. Both
+        // locations must accept files, including the uploads protection rules.
+        $roots = $directories;
+        foreach ($roots as $base) {
+            foreach (['/storage', '/storage/uploads'] as $suffix) {
+                $path = $base . $suffix;
+                if (@file_exists($path) || @is_link($path)) {
+                    $directories[] = $path;
+                }
+            }
         }
         // Public status remains available after setup. Do not expose absolute server paths then.
-        $installed = @is_file($storage . '/installed.lock');
+        $installed = @is_file($root . '/storage/installed.lock');
         $unwritable = [];
         foreach ($directories as $path) {
             // Looking up "." also requires directory traversal when hosts disable is_executable.
@@ -85,7 +92,7 @@ final class RequirementsChecker
             'mbstring' => ['Multibyte strings', $env['mbstring'], 'php8.3-mbstring', 'php-mbstring', 'php83-mbstring', 'Enable mbstring (php.ini: extension=mbstring).'],
             'zip' => ['ZipArchive', $env['zip'], 'php8.3-zip', 'php-pecl-zip', 'php83-zip', 'Enable zip (php.ini: extension=zip) and ZipArchive.'],
             'http' => ['HTTPS downloads', $env['curl'] || $env['streams'], 'php8.3-curl', 'php-common', 'php83-curl', 'Enable cURL including curl_exec, or OpenSSL and allow_url_fopen=On in php.ini.'],
-            'writable' => ['Writable directories', $paths === [], '', '', '', 'Grant the PHP account write and traversal rights to the listed directories. Check open_basedir.'],
+            'writable' => ['Writable directories', $paths === [], '', '', '', 'Check that the listed paths are directories. Grant PHP write and traversal rights and check open_basedir.'],
             'gd' => ['GD', $env['gd'], 'php8.3-gd', 'php-gd', 'php83-gd', 'Enable GD (php.ini: extension=gd).', 'Image resize, crop and optimization are disabled.'],
             'fileinfo' => ['Fileinfo', $env['fileinfo'], 'php8.3-common', 'php-common', 'php83-fileinfo', 'Enable fileinfo and the finfo class.', 'Media uploads are disabled because MIME types cannot be verified.'],
             'avif' => ['AVIF', $env['gd'] && $env['avif'], 'php8.3-gd', 'php-gd', 'php83-gd', 'Use GD built with libavif.', 'AVIF encoding is disabled.'],

@@ -73,6 +73,30 @@ final class InstallerTest extends TestCase
         }
     }
 
+    public function testStorageConflictBlocksBeforeMovingWebFiles(): void
+    {
+        $this->tmp = sys_get_temp_dir() . '/hcms-storage-' . uniqid('', true);
+        $web = $this->tmp . '/public_html';
+        mkdir($web . '/public', 0777, true);
+        mkdir($web . '/storage');
+        file_put_contents($web . '/public/index.php', '<?php');
+        $destination = $this->tmp . '/storage';
+        file_put_contents($destination, 'existing');
+        $installer = new Installer(new Paths($web));
+        self::assertContains($destination, $installer->requirements()['details']['writable']['paths']);
+        try {
+            $installer->preparePublicLayout('public_html');
+            self::fail('Moved files despite a storage conflict');
+        } catch (\RuntimeException $e) {
+            self::assertStringContainsString($destination, $e->getMessage());
+        }
+        self::assertFileExists($web . '/public/index.php');
+        self::assertFileDoesNotExist($web . '/index.php');
+        self::assertSame('existing', file_get_contents($destination));
+        unlink($destination);
+        self::assertTrue($installer->requirements()['checks']['writable']);
+    }
+
     public function testFlattenWhenInstalledInsidePublicHtml(): void
     {
         $base = sys_get_temp_dir() . '/hcms-flat-' . uniqid('', true);
