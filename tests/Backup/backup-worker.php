@@ -95,6 +95,20 @@ final class BackupTestConnection
     public function pdo(): \PDO
     {
         touch('restore-sql-started');
+        if (is_file('accept-sql')) {
+            return new class () extends \PDO {
+                public function __construct()
+                {
+                }
+
+                public function exec(string $statement): int|false
+                {
+                    nativePutContents('restored.sql', $statement . "\n", FILE_APPEND);
+
+                    return 0;
+                }
+            };
+        }
 
         throw new \RuntimeException('Test database boundary reached');
     }

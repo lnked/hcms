@@ -16,6 +16,8 @@ final class DataBackupService
 {
     private const ID_TIME_FORMAT = 'Ymd\THis';
     private const DIRECTORY_MODE = 0755;
+    private const PRIVATE_DIRECTORY_MODE = 0700;
+    private const RESTORE_SUFFIX_BYTES = 16;
     private const FILE_MODE_BITS = 0777;
     private const FILE_READ_WRITE_BITS = 0666;
 
@@ -288,8 +290,56 @@ final class DataBackupService
         }
         $id = $this->assertBackupId($id);
         $dir = $this->backupsDir() . '/' . $id;
-        $this->prepareRestoreDirectory($dir, $id);
+        if (is_link($dir)) {
+            throw new RuntimeException('Incomplete backup: ' . $id);
+        }
+        if ($this->readyManifest($dir) !== null) {
+            return $this->restoreFromDirectory($dir, $id);
+        }
 
+        $zip = $dir . '.zip';
+        if (!is_file($zip)) {
+            throw new RuntimeException('Backup not found: ' . $id);
+        }
+        // Older backups can have an empty local manifest but a valid archived one.
+        // Never extract over the existing directory or use its unverified contents.
+        $temporary = is_dir($dir);
+        if ($temporary) {
+            $dir = $this->backupsDir() . '/.restore-' . bin2hex(random_bytes(self::RESTORE_SUFFIX_BYTES));
+        }
+        if (!@mkdir($dir, $temporary ? self::PRIVATE_DIRECTORY_MODE : self::DIRECTORY_MODE)) {
+            throw new RuntimeException('Cannot extract backup');
+        }
+
+        $created = @lstat($dir);
+        $validated = false;
+        try {
+            $this->archiver->extractZip($zip, $dir);
+            if ($this->readyManifest($dir, $id) === null) {
+                throw new RuntimeException('Incomplete backup: ' . $id);
+            }
+            $validated = true;
+
+            return $this->restoreFromDirectory($dir, $id);
+        } finally {
+            // A concurrent operation may have replaced the extraction directory.
+            if (($temporary || !$validated) && $created !== false) {
+                clearstatcache(true, $dir);
+                $current = @lstat($dir);
+                if (
+                    $current !== false
+                    && $current['dev'] === $created['dev']
+                    && $current['ino'] === $created['ino']
+                ) {
+                    $this->archiver->removeTree($dir);
+                }
+            }
+        }
+    }
+
+    /** @return array{id: string, safetyBackup: string} */
+    private function restoreFromDirectory(string $dir, string $id): array
+    {
         $context = ['id' => $id];
         try {
             $this->writeStatus('running', 'pre-restore-backup', null, $context);
@@ -310,42 +360,6 @@ final class DataBackupService
             return ['id' => $id, 'safetyBackup' => $context['safety']];
         } catch (Throwable $e) {
             $this->writeStatus('failed', 'restore-error', $e->getMessage(), $context);
-
-            throw $e;
-        }
-    }
-
-    private function prepareRestoreDirectory(string $dir, string $id): void
-    {
-        $created = false;
-        try {
-            if (!is_dir($dir)) {
-                $zip = $dir . '.zip';
-                if (!is_file($zip)) {
-                    throw new RuntimeException('Backup not found: ' . $id);
-                }
-                if (!@mkdir($dir, self::DIRECTORY_MODE)) {
-                    throw new RuntimeException('Cannot extract backup');
-                }
-                $created = @lstat($dir);
-                $this->archiver->extractZip($zip, $dir);
-            }
-            if ($this->readyManifest($dir) === null) {
-                throw new RuntimeException('Incomplete backup: ' . $id);
-            }
-        } catch (Throwable $e) {
-            // A concurrent operation may have replaced the extraction directory.
-            if ($created !== false) {
-                clearstatcache(true, $dir);
-                $current = @lstat($dir);
-                if (
-                    $current !== false
-                    && $current['dev'] === $created['dev']
-                    && $current['ino'] === $created['ino']
-                ) {
-                    $this->archiver->removeTree($dir);
-                }
-            }
 
             throw $e;
         }
@@ -497,14 +511,14 @@ final class DataBackupService
      *
      * @return array<string, mixed>|null
      */
-    private function readyManifest(string $dir): ?array
+    private function readyManifest(string $dir, ?string $expectedId = null): ?array
     {
         if (is_link($dir) || !is_file($dir . '/database.sql')) {
             return null;
         }
         $manifest = $this->readManifest($dir);
 
-        return ($manifest['id'] ?? null) === basename($dir) ? $manifest : null;
+        return ($manifest['id'] ?? null) === ($expectedId ?? basename($dir)) ? $manifest : null;
     }
 
     /**

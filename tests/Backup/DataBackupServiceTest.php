@@ -449,7 +449,27 @@ final class DataBackupServiceTest extends TestCase
         return $status;
     }
 
-    public function testRestoreNeverOverlaysAnIncompleteDirectoryAndSupportsStandaloneZip(): void
+    public function testRestoreUsesZipWithoutChangingLegacyDirectory(): void
+    {
+        $this->create();
+        $dir = $this->backups . '/' . self::FIRST;
+        file_put_contents($dir . '/manifest.json', '{}');
+        file_put_contents($dir . '/database.sql', 'interrupted');
+        file_put_contents($dir . '/uploads/test.txt', 'stale media');
+        file_put_contents($this->root . '/storage/uploads/test.txt', 'current media');
+        touch($this->root . '/accept-sql');
+        [, $response] = $this->runWorker('restore');
+        self::assertStringStartsWith('200 ', $response);
+        self::assertStringContainsString('SET NAMES utf8mb4', (string) file_get_contents($this->root . '/restored.sql'));
+        self::assertSame('test media', file_get_contents($this->root . '/storage/uploads/test.txt'));
+        self::assertSame('interrupted', file_get_contents($dir . '/database.sql'));
+        self::assertSame('{}', file_get_contents($dir . '/manifest.json'));
+        self::assertSame('stale media', file_get_contents($dir . '/uploads/test.txt'));
+        self::assertSame([], glob($this->backups . '/.restore-*'));
+        $this->assertArchive(self::FIRST);
+    }
+
+    public function testRestoreCleansTemporaryDirectoryWhenSqlFails(): void
     {
         $this->create();
         $dir = $this->backups . '/' . self::FIRST;
@@ -457,16 +477,31 @@ final class DataBackupServiceTest extends TestCase
         file_put_contents($dir . '/database.sql', 'interrupted');
         [, $response] = $this->runWorker('restore');
         self::assertStringStartsWith('422 ', $response);
-        self::assertSame([], glob($this->backups . '/data-pre-restore-*'));
+        self::assertStringContainsString('Test database boundary reached', $response);
+        self::assertSame([], glob($this->backups . '/.restore-*'));
         self::assertSame('interrupted', file_get_contents($dir . '/database.sql'));
         self::assertFileDoesNotExist($dir . '/manifest.json');
         [, $response] = $this->runWorker('download');
         self::assertStringStartsWith('200 ', $response);
+    }
 
-        (new BackupArchiver())->removeTree($dir);
+    public function testRestoreRejectsSymlinkAndIncompleteBackupWithoutZip(): void
+    {
+        $this->create();
+        $dir = $this->backups . '/' . self::FIRST;
+        rename($dir, $this->root . '/other');
+        symlink($this->root . '/other', $dir);
         [, $response] = $this->runWorker('restore');
-        self::assertStringContainsString('Test database boundary reached', $response);
-        self::assertFileExists($dir . '/manifest.json');
+        self::assertStringStartsWith('422 ', $response);
+        self::assertTrue(is_link($dir));
+        unlink($dir);
+        unlink($dir . '.zip');
+        mkdir($dir);
+        file_put_contents($dir . '/database.sql', 'interrupted');
+        [, $response] = $this->runWorker('restore');
+        self::assertStringStartsWith('422 ', $response);
+        self::assertFileDoesNotExist($this->root . '/restore-sql-started');
+        self::assertSame('interrupted', file_get_contents($dir . '/database.sql'));
     }
 
     public function testRestoreCanRetryWithRepairedZipAfterExtractionFails(): void
@@ -504,6 +539,15 @@ final class DataBackupServiceTest extends TestCase
         self::assertSame([], glob($this->backups . '/data-pre-restore-*'));
         self::assertFileExists($dir . '.zip');
         self::assertDirectoryDoesNotExist($dir);
+
+        mkdir($dir);
+        file_put_contents($dir . '/manifest.json', '{}');
+        [, $response] = $this->runWorker('restore');
+        self::assertStringStartsWith('422 ', $response);
+        self::assertFileDoesNotExist($this->root . '/restore-sql-started');
+        self::assertSame([], glob($this->backups . '/.restore-*'));
+        self::assertSame('{}', file_get_contents($dir . '/manifest.json'));
+        (new BackupArchiver())->removeTree($dir);
 
         touch($this->root . '/replace-directory');
         [, $response] = $this->runWorker('restore');
