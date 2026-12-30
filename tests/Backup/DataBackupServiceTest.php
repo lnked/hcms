@@ -259,6 +259,49 @@ final class DataBackupServiceTest extends TestCase
         $this->assertArchive(self::FIRST);
     }
 
+    /** @return iterable<string, array{string}> */
+    public static function finalizationFailures(): iterable
+    {
+        yield 'short final manifest write' => ['short-manifest'];
+        yield 'status of next provider' => ['fail-next-status'];
+        yield 'final status' => ['fail-done'];
+    }
+
+    #[DataProvider('finalizationFailures')]
+    public function testFailureAfterUploadPreservesArchiveAndReservesRemoteKey(string $failure): void
+    {
+        $this->create();
+        touch($this->root . '/keep-one');
+        touch($this->root . '/upload');
+        touch($this->root . '/' . $failure);
+        [$code, $response] = $this->runWorker('cli');
+        self::assertSame(1, $code, $response);
+        self::assertSame(self::NEXT . ".zip\n", file_get_contents($this->root . '/uploads.log'));
+        $dir = $this->backups . '/' . self::NEXT;
+        self::assertFileEquals($this->root . '/uploaded.zip', $dir . '.zip');
+        if ($failure === 'fail-done') {
+            self::assertFileDoesNotExist($this->backups . '/' . self::FIRST . '.zip');
+        } else {
+            $this->assertArchive(self::FIRST);
+        }
+        $this->assertArchive(self::NEXT);
+        self::assertSame(['.', '..', 'database.sql', 'manifest.json', 'uploads'], scandir($dir));
+        $manifest = json_decode((string) file_get_contents($dir . '/manifest.json'), true);
+        self::assertSame(self::NEXT, $manifest['id']);
+        self::assertSame($failure === 'fail-done' ? ['dropbox'] : [], $manifest['destinations']);
+        $status = json_decode((string) file_get_contents($this->root . '/storage/backup-status.json'), true);
+        self::assertSame('failed', $status['state']);
+
+        unlink($this->root . '/' . $failure);
+        $this->create();
+        self::assertSame(
+            [self::NEXT . '.zip', 'data-20270101T000001.zip'],
+            file($this->root . '/uploads.log', FILE_IGNORE_NEW_LINES),
+        );
+        self::assertCount(1, glob($this->backups . '/*.zip'));
+        $this->assertArchive('data-20270101T000001');
+    }
+
     public function testCrashReleasesLockAndRetrySkipsUnfinishedDirectory(): void
     {
         touch($this->root . '/pause-dump');

@@ -157,7 +157,6 @@ final class DataBackupService
     {
         $id = null;
         $dir = null;
-        $zipCreated = false;
         $complete = false;
         try {
             $id = $this->reserveDirectory();
@@ -182,7 +181,9 @@ final class DataBackupService
             $zipPath = $this->backupsDir() . '/' . $id . '.zip';
             $this->archiver->zipDirectory($dir, $zipPath);
 
-            $zipCreated = true;
+            // A provider may accept this ZIP before later metadata writes fail.
+            // Keep the local copy and its ID so a retry cannot reuse the remote key.
+            $complete = true;
             $pushed = [];
             $errors = [];
             foreach ($pushTo as $provider) {
@@ -209,8 +210,6 @@ final class DataBackupService
             }
             $this->writeManifest($dir, $manifest);
 
-            // Once retention starts, deleting this copy could lose both generations.
-            $complete = true;
             $this->enforceRetention($id);
             $this->writeCreateStatus('done', 'complete', null, [
                 'id' => $id,
@@ -228,9 +227,6 @@ final class DataBackupService
         } catch (Throwable $e) {
             if (!$complete && $dir !== null) {
                 $this->archiver->removeTree($dir);
-                if ($zipCreated) {
-                    @unlink($dir . '.zip');
-                }
             }
             $this->writeStatus('failed', 'error', $e->getMessage(), ['id' => $id]);
 
@@ -490,8 +486,24 @@ final class DataBackupService
             $manifest,
             JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR,
         );
-        if (@file_put_contents($dir . '/manifest.json', $json) !== \strlen($json)) {
+        $temporary = @tempnam($dir, '.manifest-');
+        if ($temporary === false) {
             throw new RuntimeException('Cannot write backup manifest');
+        }
+        try {
+            // tempnam may fall back to the system temp directory. Only a sibling
+            // file guarantees that rename replaces the manifest atomically.
+            if (
+                \dirname($temporary) !== realpath($dir)
+                || @file_put_contents($temporary, $json) !== \strlen($json)
+                || !@rename($temporary, $dir . '/manifest.json')
+            ) {
+                throw new RuntimeException('Cannot write backup manifest');
+            }
+        } catch (Throwable $e) {
+            @unlink($temporary);
+
+            throw $e;
         }
     }
 

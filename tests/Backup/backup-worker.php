@@ -11,6 +11,7 @@ use Cms\Database\Connection;
 use Cms\Http\Controllers\BackupsController;
 use Cms\Http\Request;
 
+use function file_put_contents as nativePutContents;
 use function fwrite as nativeWrite;
 use function gmdate as nativeGmdate;
 
@@ -31,6 +32,23 @@ function gmdate(string $format, ?int $timestamp = null): string
 function fwrite($stream, string $data): int|false
 {
     return is_file('short-write') ? \strlen($data) - 1 : nativeWrite($stream, $data);
+}
+
+function file_put_contents(string $path, string $data): int|false
+{
+    if (is_file('uploads.log')) {
+        if (is_file('short-manifest') && !str_ends_with($path, '/backup-status.json')) {
+            return nativePutContents($path, substr($data, 0, -1));
+        }
+        if (is_file('fail-next-status') && str_contains($data, '"step":"push:google"')) {
+            return false;
+        }
+        if (is_file('fail-done') && str_contains($data, '"state":"done"')) {
+            return false;
+        }
+    }
+
+    return nativePutContents($path, $data);
 }
 
 final class BackupTestConnection
@@ -72,7 +90,7 @@ class_alias(BackupTestConnection::class, Connection::class);
 if ($argv[1] === 'cli') {
     $_SERVER['argv'] = ['cms', 'backup:create'];
     if ($push) {
-        $_SERVER['argv'][] = '--push=dropbox';
+        $_SERVER['argv'][] = is_file('fail-next-status') ? '--push=dropbox,google' : '--push=dropbox';
     }
     require getcwd() . '/cms';
 }
