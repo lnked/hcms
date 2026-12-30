@@ -418,7 +418,7 @@ HTACCESS;
                 MediaFieldConfig::encodeFormatToMime($encodeFormat),
             );
         } catch (Throwable $e) {
-            $warning = $warning ?? $e->getMessage();
+            $warning = $e->getMessage();
         }
 
         return [
