@@ -7,6 +7,7 @@ namespace Cms\Media;
 use Cms\Database\Connection;
 use Cms\Database\MigrationService;
 use Cms\Resources\ResourceRepository;
+use PDO;
 
 /**
  * Tracks which library-root media ids are used by which resource entries,
@@ -33,8 +34,11 @@ final class MediaRefService
         }
 
         $cols = array_map(static fn (string $name): string => '`' . $name . '`', $mediaFields);
+        // A caller's REPEATABLE READ snapshot may predate the parent lock.
+        $pdo = $this->db->pdo();
+        $lock = $pdo->inTransaction() && $pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'mysql';
         $row = $this->db->selectOne(
-            'SELECT ' . implode(', ', $cols) . ' FROM `' . $table . '` WHERE id = :id',
+            'SELECT ' . implode(', ', $cols) . ' FROM `' . $table . '` WHERE id = :id' . ($lock ? ' FOR UPDATE' : ''),
             ['id' => $entryId],
         );
         if ($row === null) {

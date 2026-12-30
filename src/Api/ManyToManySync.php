@@ -13,6 +13,8 @@ use Cms\Database\MigrationService;
  */
 final class ManyToManySync
 {
+    private const int INSERT_BATCH_SIZE = 400;
+
     public function __construct(private readonly Connection $db)
     {
     }
@@ -51,10 +53,17 @@ final class ManyToManySync
         foreach ($m2m as $field => $ids) {
             $join = MigrationService::manyToManyJoinTable($slug, $field);
             $this->db->execute('DELETE FROM `' . $join . '` WHERE `left_id` = :id', ['id' => $leftId]);
-            foreach ($ids as $rightId) {
+            // Bound the number of placeholders even for large imports.
+            foreach (array_chunk($ids, self::INSERT_BATCH_SIZE) as $batch) {
+                $params = [];
+                foreach ($batch as $rightId) {
+                    $params[] = $leftId;
+                    $params[] = $rightId;
+                }
                 $this->db->execute(
-                    'INSERT INTO `' . $join . '` (`left_id`, `right_id`) VALUES (:l, :r)',
-                    ['l' => $leftId, 'r' => $rightId],
+                    'INSERT INTO `' . $join . '` (`left_id`, `right_id`) VALUES '
+                    . implode(', ', array_fill(0, \count($batch), '(?, ?)')),
+                    $params,
                 );
             }
         }
