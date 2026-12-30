@@ -41,7 +41,11 @@ final class RequirementsChecker
         $installed = @is_file($storage . '/installed.lock');
         $unwritable = [];
         foreach ($directories as $path) {
-            if (!@is_dir($path) || !@is_writable($path) || (DIRECTORY_SEPARATOR === '/' && !@is_executable($path))) {
+            // Looking up "." also requires directory traversal when hosts disable is_executable.
+            $canTraverse = DIRECTORY_SEPARATOR !== '/' || (function_exists('is_executable')
+                ? @is_executable($path)
+                : @is_dir($path . '/.'));
+            if (!@is_dir($path) || !@is_writable($path) || !$canTraverse) {
                 $unwritable[] = $installed ? basename($path) : $path;
             }
         }
@@ -239,8 +243,43 @@ function cms_install_send(int $status, array $payload)
     header('Content-Type: application/json; charset=utf-8');
     echo function_exists('json_encode')
         ? json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE)
-        : '{"error":{"code":"REQUIREMENTS_FAILED","message":"Enable json_encode in PHP settings."}}';
+        : cms_install_diagnostic_json($payload);
     exit;
+}
+
+/**
+ * Only diagnostics and blocking errors can reach this fallback. The checker
+ * rejects installation before any action if the JSON functions are disabled.
+ *
+ * @param mixed $value
+ */
+function cms_install_diagnostic_json($value): string
+{
+    if (is_array($value)) {
+        $items = [];
+        $list = array_values($value) === $value;
+        foreach ($value as $key => $item) {
+            $prefix = $list ? '' : cms_install_diagnostic_json((string) $key) . ':';
+            $items[] = $prefix . cms_install_diagnostic_json($item);
+        }
+        $body = implode(',', $items);
+
+        return $list ? '[' . $body . ']' : '{' . $body . '}';
+    }
+    if (is_bool($value)) {
+        return $value ? 'true' : 'false';
+    }
+    if (!is_string($value)) {
+        return 'null';
+    }
+    if (!preg_match('//u', $value)) {
+        $value = (string) preg_replace('/[\x80-\xff]/', '?', $value);
+    }
+    $escaped = preg_replace_callback('/[\x00-\x1f"\\\\]/', static function (array $match): string {
+        return sprintf('\\u%04x', ord($match[0]));
+    }, $value);
+
+    return '"' . $escaped . '"';
 }
 
 /**

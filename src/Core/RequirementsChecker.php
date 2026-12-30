@@ -44,7 +44,11 @@ final class RequirementsChecker
         $installed = @is_file($storage . '/installed.lock');
         $unwritable = [];
         foreach ($directories as $path) {
-            if (!@is_dir($path) || !@is_writable($path) || (DIRECTORY_SEPARATOR === '/' && !@is_executable($path))) {
+            // Looking up "." also requires directory traversal when hosts disable is_executable.
+            $canTraverse = DIRECTORY_SEPARATOR !== '/' || (\function_exists('is_executable')
+                ? @is_executable($path)
+                : @is_dir($path . '/.'));
+            if (!@is_dir($path) || !@is_writable($path) || !$canTraverse) {
                 $unwritable[] = $installed ? basename($path) : $path;
             }
         }

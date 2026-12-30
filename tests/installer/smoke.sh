@@ -9,7 +9,7 @@ cp install.php "$root"
 server=
 cleanup() {
     if [ -n "$server" ]; then kill "$server" || true; fi
-    chmod u+w "$site" "$root/storage"
+    chmod u+w "$site"
     rm -rf "$site"
 }
 trap cleanup EXIT
@@ -42,4 +42,13 @@ if [ "$target" = full ] || [ "$target" = local ]; then
     probe "$target"
     start_server -d disable_functions=curl_init -d allow_url_fopen=0
     probe offline
+    start_server -d disable_functions=is_executable
+    probe no-executable
+    start_server -d disable_functions=json_encode
+    probe no-json
+    touch "$root/.installer-fixture"
+    php -d disable_functions=imagecreatetruecolor tests/installer/no-gd.php "$root"
+    mkdir -p "$root/public"
+    touch "$root/public/index.php"
+    php tests/installer/relocation.php "$root"
 fi

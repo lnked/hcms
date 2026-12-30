@@ -41,10 +41,21 @@ if ($target === 'installed') {
 verify($hasSource === $status['srcReady'], 'Unexpected source state');
 if (!$hasSource) {
     file_put_contents($site . '/before', json_encode($report, JSON_THROW_ON_ERROR));
-} elseif (!in_array($target, ['readonly', 'offline'], true)) {
+} elseif (!in_array($target, ['readonly', 'offline', 'no-json', 'no-executable'], true)) {
     verify(file_get_contents($site . '/before') === json_encode($report, JSON_THROW_ON_ERROR), 'Changed after src download');
 }
 switch ($target) {
+    case 'no-json':
+        $version = "v1\"\\\tтест";
+        file_put_contents($site . '/public_html/VERSION', $version);
+        $retry = json_decode(request('?action=status'), true, 512, JSON_THROW_ON_ERROR);
+        verify($retry['version'] === $version, 'Broken JSON string escaping');
+        verify(!$checks['json'] && $details['json']['severity'] === 'required'
+            && str_contains($details['json']['remediation']['hosting'], 'json_encode'), 'Missing JSON diagnostic');
+        break;
+    case 'no-executable':
+        verify($checks['writable'], 'Cannot check directory traversal');
+        break;
     case 'minimal':
         verify(!$checks['pdo_mysql'] && !$checks['zip'], 'Expected minimal PHP');
         break;
@@ -81,7 +92,7 @@ switch ($target) {
         }
         break;
 }
-$ready = in_array($target, ['no-gd', 'full', 'local'], true);
+$ready = in_array($target, ['no-gd', 'full', 'local', 'no-executable'], true);
 verify($ready === $report['ok'], 'Wrong readiness for ' . $target);
 if (!$ready) {
     foreach (['download', 'complete'] as $action) {
