@@ -11,6 +11,7 @@ use Cms\Database\Connection;
 use Cms\Http\Controllers\BackupsController;
 use Cms\Http\Request;
 
+use function file_get_contents as nativeGetContents;
 use function file_put_contents as nativePutContents;
 use function fwrite as nativeWrite;
 use function gmdate as nativeGmdate;
@@ -32,6 +33,19 @@ function gmdate(string $format, ?int $timestamp = null): string
 function fwrite($stream, string $data): int|false
 {
     return is_file('short-write') ? \strlen($data) - 1 : nativeWrite($stream, $data);
+}
+
+function file_get_contents(string $path): string|false
+{
+    $data = nativeGetContents($path);
+    if (is_file('replace-directory') && str_ends_with($path, '/manifest.json')) {
+        $dir = \dirname($path);
+        rename($dir, 'displaced');
+        mkdir($dir);
+        touch($dir . '/other-owner');
+    }
+
+    return $data;
 }
 
 function file_put_contents(string $path, string $data): int|false

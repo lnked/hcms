@@ -382,6 +382,26 @@ final class DataBackupServiceTest extends TestCase
         self::assertFileExists($dir . '/manifest.json');
     }
 
+    public function testRestoreCanRetryWithRepairedZipAfterExtractionFails(): void
+    {
+        $this->create();
+        $dir = $this->backups . '/' . self::FIRST;
+        $zip = $dir . '.zip';
+        (new BackupArchiver())->removeTree($dir);
+        rename($zip, $this->root . '/valid.zip');
+        file_put_contents($zip, 'invalid ZIP');
+        [, $response] = $this->runWorker('restore');
+        self::assertStringContainsString('Cannot open zip', $response);
+        self::assertSame('invalid ZIP', file_get_contents($zip));
+        self::assertSame([], glob($this->backups . '/data-pre-restore-*'));
+
+        rename($this->root . '/valid.zip', $zip);
+        [, $response] = $this->runWorker('restore');
+        self::assertStringContainsString('Test database boundary reached', $response);
+        self::assertFileExists($dir . '/manifest.json');
+        $this->assertArchive(self::FIRST);
+    }
+
     public function testRestoreRejectsMismatchedManifestExtractedFromZipBeforeDatabaseAccess(): void
     {
         $dir = $this->backups . '/' . self::FIRST;
@@ -394,6 +414,12 @@ final class DataBackupServiceTest extends TestCase
         self::assertStringStartsWith('422 ', $response);
         self::assertSame([], glob($this->backups . '/data-pre-restore-*'));
         self::assertFileExists($dir . '.zip');
+        self::assertDirectoryDoesNotExist($dir);
+
+        touch($this->root . '/replace-directory');
+        [, $response] = $this->runWorker('restore');
+        self::assertStringStartsWith('422 ', $response);
+        self::assertFileExists($dir . '/other-owner');
     }
 
     public function testRetentionKeepsCurrentBackupEvenWithFutureIdAndSkipsOrphanZip(): void

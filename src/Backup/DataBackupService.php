@@ -286,19 +286,7 @@ final class DataBackupService
         }
         $id = $this->assertBackupId($id);
         $dir = $this->backupsDir() . '/' . $id;
-        if (!is_dir($dir)) {
-            $zip = $this->backupsDir() . '/' . $id . '.zip';
-            if (!is_file($zip)) {
-                throw new RuntimeException('Backup not found: ' . $id);
-            }
-            if (!@mkdir($dir, self::DIRECTORY_MODE)) {
-                throw new RuntimeException('Cannot extract backup');
-            }
-            $this->archiver->extractZip($zip, $dir);
-        }
-        if ($this->readyManifest($dir) === null) {
-            throw new RuntimeException('Incomplete backup: ' . $id);
-        }
+        $this->prepareRestoreDirectory($dir, $id);
 
         $this->writeStatus('running', 'pre-restore-backup', null, ['id' => $id]);
         $safety = $this->createSafetySnapshot();
@@ -323,6 +311,42 @@ final class DataBackupService
                 'id' => $id,
                 'safety' => $safety,
             ]);
+
+            throw $e;
+        }
+    }
+
+    private function prepareRestoreDirectory(string $dir, string $id): void
+    {
+        $created = false;
+        try {
+            if (!is_dir($dir)) {
+                $zip = $dir . '.zip';
+                if (!is_file($zip)) {
+                    throw new RuntimeException('Backup not found: ' . $id);
+                }
+                if (!@mkdir($dir, self::DIRECTORY_MODE)) {
+                    throw new RuntimeException('Cannot extract backup');
+                }
+                $created = @lstat($dir);
+                $this->archiver->extractZip($zip, $dir);
+            }
+            if ($this->readyManifest($dir) === null) {
+                throw new RuntimeException('Incomplete backup: ' . $id);
+            }
+        } catch (Throwable $e) {
+            // A concurrent operation may have replaced the extraction directory.
+            if ($created !== false) {
+                clearstatcache(true, $dir);
+                $current = @lstat($dir);
+                if (
+                    $current !== false
+                    && $current['dev'] === $created['dev']
+                    && $current['ino'] === $created['ino']
+                ) {
+                    $this->archiver->removeTree($dir);
+                }
+            }
 
             throw $e;
         }
