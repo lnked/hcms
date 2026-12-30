@@ -245,6 +245,8 @@ export const en = {
   'install.step.database': 'Database',
   'install.step.application': 'Application',
   'install.step.administrator': 'Administrator',
+  'install.checkAgain': 'Check again',
+  'install.commands': 'Server commands',
   'install.checking': 'Checking environment…',
   'install.downloadContinue': 'Download latest / continue',
   'install.downloading': 'Downloading…',

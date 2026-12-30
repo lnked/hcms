@@ -1,5 +1,5 @@
-import { clsx } from 'clsx'
-import { useEffect, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { useState } from 'react'
 import { FieldError } from '@/components/FieldError'
 import { LanguageSelect } from '@/components/LanguageSelect'
 import { Button } from '@/components/ui/button'
@@ -20,10 +20,80 @@ const stepKeys = [
   'install.step.administrator',
 ] as const
 
+const platforms = [
+  ['debian', 'Debian/Ubuntu'],
+  ['rhel', 'RHEL/Fedora'],
+  ['alpine', 'Alpine'],
+  ['macos', 'macOS'],
+] as const
+
+function Requirements({ report }: { report: InstallStatus['requirements'] }) {
+  const { t } = useI18n()
+  return (
+    <ul className={styles.checks}>
+      {report.details
+        ? Object.values(report.details).map((row) => (
+            <li key={row.id}>
+              <div
+                className={
+                  row.ok
+                    ? styles.checkOk
+                    : row.severity === 'optional'
+                      ? styles.warning
+                      : styles.checkFail
+                }
+              >
+                <strong>{row.label}</strong> ·{' '}
+                {row.severity === 'optional' ? t('common.optional') : t('common.required')} —{' '}
+                {row.actual}
+              </div>
+              {!row.ok && (
+                <>
+                  {row.impact && <p>{row.impact}</p>}
+                  <p>{row.remediation.hosting}</p>
+                  <details>
+                    <summary>{t('install.commands')}</summary>
+                    {platforms.map(([platform, label]) => (
+                      <div key={platform}>
+                        {label} <code>{row.remediation[platform]}</code>
+                      </div>
+                    ))}
+                    <a href={row.docs} target="_blank" rel="noopener noreferrer">
+                      {t('nav.documentation')}
+                    </a>
+                  </details>
+                </>
+              )}
+            </li>
+          ))
+        : Object.entries(report.checks).map(([key, ok]) => (
+            <li key={key} className={ok ? styles.checkOk : styles.checkFail}>
+              {key}: {ok ? t('install.ok') : t('install.fail')}
+            </li>
+          ))}
+    </ul>
+  )
+}
+
 export function InstallPage() {
   const { t, locale, setLocale } = useI18n()
   const [step, setStep] = useState(0)
-  const [status, setStatus] = useState<InstallStatus | null>(null)
+  const [busy, setBusy] = useState(false)
+  const {
+    data: status,
+    error,
+    isFetching,
+    refetch,
+  } = useQuery({
+    queryKey: ['install', 'status'],
+    queryFn: () => installApi<InstallStatus>('status'),
+    enabled: step === 0,
+    networkMode: 'always',
+    retry: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  })
+  const canContinue = status?.requirements.ok && !isFetching && !error && !busy
   const [message, setMessage] = useState<string | null>(null)
   const [done, setDone] = useState(false)
   const [adminUrl, setAdminUrl] = useState('/admin')
@@ -49,20 +119,6 @@ export function InstallPage() {
     password: '',
     passwordConfirm: '',
   })
-
-  useEffect(() => {
-    void installApi<InstallStatus>('status').then((s) => {
-      setStatus(s)
-      if (s.suggestedPublicDir) {
-        setApp((prev) => ({ ...prev, publicDir: s.suggestedPublicDir ?? prev.publicDir }))
-      }
-      if (s.srcReady) {
-        setMessage(t('install.filesPresent'))
-        setStep(1)
-      }
-    })
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- only on mount
-  }, [])
 
   function onLanguageChange(next: Locale) {
     setLocale(next)
@@ -134,11 +190,16 @@ export function InstallPage() {
   }
 
   async function download() {
-    if (status?.srcReady) {
+    if (!canContinue || !status) return
+    if (status.suggestedPublicDir) {
+      setApp((prev) => ({ ...prev, publicDir: status.suggestedPublicDir ?? prev.publicDir }))
+    }
+    if (status.srcReady) {
       setMessage(t('install.filesPresent'))
       setStep(1)
       return
     }
+    setBusy(true)
     setMessage(t('install.downloading'))
     try {
       const result = await installApi<{ skipped?: boolean; version?: string }>('download')
@@ -150,17 +211,36 @@ export function InstallPage() {
       setStep(1)
     } catch (err) {
       setMessage(err instanceof Error ? err.message : t('install.downloadFailed'))
+    } finally {
+      setBusy(false)
     }
   }
 
-  async function testConnection() {
+  async function testConnection(advance = false) {
+    if (busy) return
+    setMessage(null)
     if (!validateDatabase()) return
-    const result = await installApi<{ ok: boolean; error?: string }>('test-connection', {
-      database: db,
-    })
-    setMessage(
-      result.ok ? t('install.connectionOk') : (result.error ?? t('install.connectionFailed')),
-    )
+    setBusy(true)
+    try {
+      const result = await installApi<{ ok: boolean; error?: string }>('test-connection', {
+        database: db,
+      })
+      if (!result.ok) {
+        setMessage(result.error ?? t('install.connectionFailed'))
+      } else if (advance) {
+        setStep(2)
+      } else {
+        setMessage(t('install.connectionOk'))
+      }
+    } catch (err) {
+      if (err instanceof ApiError && Object.keys(err.fields).length > 0) {
+        setFieldErrors(normalizeFieldErrors(err.fields))
+      } else {
+        setMessage(err instanceof Error ? err.message : t('install.connectionFailed'))
+      }
+    } finally {
+      setBusy(false)
+    }
   }
 
   async function complete() {
@@ -248,35 +328,41 @@ export function InstallPage() {
         <CardContent className={styles.content}>
           {step === 0 ? (
             <>
-              {status ? (
-                <ul className={styles.checks}>
-                  {Object.entries(status.requirements.checks).map(([key, ok]) => (
-                    <li key={key} className={clsx(ok ? styles.checkOk : styles.checkFail)}>
-                      {key}: {ok ? t('install.ok') : t('install.fail')}
-                    </li>
-                  ))}
-                </ul>
-              ) : (
+              {isFetching ? (
                 <p className={styles.muted}>{t('install.checking')}</p>
-              )}
-              <Button onClick={() => void download()}>{t('install.downloadContinue')}</Button>
+              ) : error ? (
+                <p role="alert" className={styles.checkFail}>
+                  {error.message}
+                </p>
+              ) : status ? (
+                <Requirements report={status.requirements} />
+              ) : null}
+              <div className={styles.actions}>
+                <Button
+                  variant="outline"
+                  disabled={isFetching || busy}
+                  onClick={() => {
+                    setMessage(null)
+                    void refetch()
+                  }}
+                >
+                  {t('install.checkAgain')}
+                </Button>
+                <Button disabled={!canContinue} onClick={() => void download()}>
+                  {status?.srcReady ? t('common.continue') : t('install.downloadContinue')}
+                </Button>
+              </div>
             </>
           ) : null}
 
           {step === 1 ? (
-            <Form
-              className={styles.content}
-              onSubmit={() => {
-                if (!validateDatabase()) return
-                setFieldErrors({})
-                setStep(2)
-              }}
-            >
+            <Form className={styles.content} onSubmit={() => void testConnection(true)}>
               {dbFields.map(([key, labelKey]) => (
                 <div key={key} className={styles.field}>
                   <Label>{t(labelKey)}</Label>
                   <Input
                     type={key === 'password' ? 'password' : 'text'}
+                    disabled={busy}
                     value={String(db[key])}
                     aria-invalid={Boolean(fieldErrors[key]?.length)}
                     onChange={(e) => {
@@ -291,10 +377,17 @@ export function InstallPage() {
                 </div>
               ))}
               <div className={styles.actions}>
-                <Button type="button" variant="outline" onClick={() => void testConnection()}>
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => void testConnection()}
+                >
                   {t('install.testConnection')}
                 </Button>
-                <Button type="submit">{t('common.continue')}</Button>
+                <Button type="submit" disabled={busy}>
+                  {t('common.continue')}
+                </Button>
               </div>
             </Form>
           ) : null}
@@ -451,7 +544,11 @@ export function InstallPage() {
             </Form>
           ) : null}
 
-          {message ? <p className={styles.muted}>{message}</p> : null}
+          {message ? (
+            <p role="status" className={styles.muted}>
+              {message}
+            </p>
+          ) : null}
         </CardContent>
       </Card>
     </div>

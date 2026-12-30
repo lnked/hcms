@@ -60,5 +60,18 @@ export interface InstallStatus {
     ok: boolean
     phpVersion: string
     checks: Record<string, boolean>
+    details?: Record<
+      string,
+      {
+        id: string
+        label: string
+        severity: 'required' | 'optional'
+        ok: boolean
+        actual: string
+        impact: string
+        remediation: Record<'hosting' | 'debian' | 'rhel' | 'alpine' | 'macos', string>
+        docs: string
+      }
+    >
   }
 }
