@@ -9,9 +9,16 @@ use Cms\Backup\SqlRestorer;
 use Cms\Core\Paths;
 use Cms\Core\Settings;
 use Cms\Database\Connection;
+use Cms\Database\MigrationService;
 use Cms\Database\PendingMigrations;
+use Cms\Database\SchemaDiff;
+use Cms\Fields\FieldRepository;
+use Cms\Fields\FieldService;
+use Cms\Fields\FieldTypeRegistry;
+use Cms\Fields\SqlTypeMapper;
 use Cms\Http\Kernel;
 use Cms\Install\Installer;
+use Cms\Resources\ResourceRepository;
 use PDO;
 use PDOException;
 use PDOStatement;
@@ -163,29 +170,97 @@ final class BootMigrationsTest extends TestCase
 
     public function testLegacyMediaMarkerDoesNotHideAFailedRepair(): void
     {
-        $this->db->execRaw(
-            "INSERT INTO cms_content_types (name, slug, label, created_at, updated_at)
-             VALUES ('posts', 'posts', 'Posts', NOW(), NOW())",
-        );
-        $this->db->execRaw(
-            "INSERT INTO cms_fields (content_type_id, name, type, spec_json, created_at, updated_at)
-             VALUES (LAST_INSERT_ID(), 'cover', 'image', '{}', NOW(), NOW())",
-        );
-        $this->db->execRaw('CREATE TABLE res_posts (cover VARCHAR(64))');
-        $this->db->execRaw("INSERT INTO res_posts VALUES ('invalid-json')");
+        $this->applyPostsSchema([['name' => 'cover', 'type' => 'image', 'nullable' => false]]);
+        $this->db->execRaw('ALTER TABLE res_posts MODIFY cover BIGINT UNSIGNED NOT NULL, ADD KEY idx_cover (cover)');
+        $this->db->execRaw('INSERT INTO res_posts (cover, created_at, updated_at) VALUES (42, NOW(), NOW())');
         $this->settings->set('db.media_columns_json', []);
         Kernel::boot($this->paths->root);
         self::assertNull($this->settings->get(self::MARKER));
         self::assertNull($this->settings->get('db.media_columns_json'));
 
-        $this->db->execRaw("UPDATE res_posts SET cover = '42'");
+        $this->db->execRaw('ALTER TABLE res_posts DROP KEY idx_cover');
         Kernel::boot($this->paths->root);
         self::assertSame(['res_posts.cover'], $this->settings->get('db.media_columns_json'));
         self::assertNotNull($this->settings->get(self::MARKER));
-        $this->db->execRaw('ALTER TABLE res_posts MODIFY cover VARCHAR(64)');
+        self::assertSame('42', (string) $this->db->selectOne('SELECT cover FROM res_posts')['cover']);
+        $column = $this->db->selectOne("SHOW COLUMNS FROM res_posts LIKE 'cover'");
+        self::assertSame('json', $column['Type']);
+        self::assertSame('NO', $column['Null']);
+
+        $this->db->execRaw('ALTER TABLE res_posts MODIFY cover BIGINT UNSIGNED NULL');
         PendingMigrations::apply($this->db, $this->paths, new Settings($this->db));
         $column = $this->db->selectOne("SHOW COLUMNS FROM res_posts LIKE 'cover'");
         self::assertSame('json', $column['Type']);
+        self::assertSame('YES', $column['Null']);
+    }
+
+    public function testPendingMediaTypesDoNotRewriteAppliedStringOrRelation(): void
+    {
+        [$service, $id] = $this->applyPostsSchema([
+            ['name' => 'title', 'type' => 'string'],
+            ['name' => 'author', 'type' => 'relation', 'config' => ['relatedSlug' => 'posts', 'cardinality' => 'manyToOne']],
+        ]);
+        // An index could independently prevent the invalid ALTER and hide a bad candidate selection.
+        $key = $this->db->selectOne("SHOW INDEX FROM res_posts WHERE Column_name = 'author'");
+        $this->db->execRaw('ALTER TABLE res_posts DROP KEY `' . $key['Key_name'] . '`');
+        $this->db->execRaw("INSERT INTO res_posts (title, author, created_at, updated_at) VALUES ('42', 42, NOW(), NOW())");
+        $before = $this->db->select('SHOW COLUMNS FROM res_posts');
+        $service->replaceSchema($id, [
+            ['name' => 'title', 'type' => 'image'],
+            ['name' => 'author', 'type' => 'file'],
+        ]);
+        $this->settings->set('db.media_columns_json', []);
+        Kernel::boot($this->paths->root);
+        self::assertSame($before, $this->db->select('SHOW COLUMNS FROM res_posts'));
+        self::assertSame([], $this->settings->get('db.media_columns_json'));
+    }
+
+    public function testMissingCurrentRevisionDoesNotAuthorizeLegacyRepair(): void
+    {
+        $this->applyPostsSchema([['name' => 'cover', 'type' => 'image']]);
+        $this->db->execRaw('ALTER TABLE res_posts MODIFY cover BIGINT UNSIGNED');
+        $this->db->execRaw('UPDATE cms_resources SET schema_version = schema_version + 1');
+        $before = $this->db->select('SHOW COLUMNS FROM res_posts');
+        Kernel::boot($this->paths->root);
+        self::assertSame($before, $this->db->select('SHOW COLUMNS FROM res_posts'));
+    }
+
+    public function testMariaDbJsonRepresentationIsNotRewritten(): void
+    {
+        $this->applyPostsSchema([['name' => 'cover', 'type' => 'file', 'nullable' => false]]);
+        $this->db->execRaw('ALTER TABLE res_posts MODIFY cover LONGTEXT NOT NULL CHECK (JSON_VALID(cover))');
+        $before = $this->db->select('SHOW CREATE TABLE res_posts');
+        Kernel::boot($this->paths->root);
+        PendingMigrations::apply($this->db, $this->paths, new Settings($this->db));
+        self::assertSame($before, $this->db->select('SHOW CREATE TABLE res_posts'));
+        self::assertSame([], $this->settings->get('db.media_columns_json'));
+        self::assertNotNull($this->settings->get(self::MARKER));
+    }
+
+    /**
+     * @param list<array<string, mixed>> $schema
+     * @return array{FieldService, int}
+     */
+    private function applyPostsSchema(array $schema): array
+    {
+        $this->db->execRaw(
+            "INSERT INTO cms_content_types (name, slug, label, created_at, updated_at)
+             VALUES ('posts', 'posts', 'Posts', NOW(), NOW())",
+        );
+        $this->db->execRaw(
+            "INSERT INTO cms_resources (content_type_id, slug, endpoint, settings_json, created_at, updated_at)
+             VALUES (LAST_INSERT_ID(), 'posts', '/api/posts', '{}', NOW(), NOW())",
+        );
+        $id = (int) $this->db->lastInsertId();
+        $resources = new ResourceRepository($this->db);
+        $fields = new FieldRepository($this->db);
+        $types = new FieldTypeRegistry();
+        $service = new FieldService($this->db, $fields, $resources, $types);
+        $service->replaceSchema($id, $schema);
+        $migration = new MigrationService($this->db, $resources, $fields, new SqlTypeMapper($types), new SchemaDiff());
+        $migration->applyForResource($id);
+
+        return [$service, $id];
     }
 
     public function testInterruptedIndexMigrationAcceptsOnlyTheExpectedDefinition(): void

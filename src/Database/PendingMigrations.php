@@ -16,7 +16,7 @@ final class PendingMigrations
     public const CHECKED = 'db.boot_checked';
 
     // Bump when editing an existing SQL file or a repair. New file names invalidate automatically.
-    private const CHECK_REVISION = 2;
+    private const CHECK_REVISION = 3;
     private const LOCK_TIMEOUT_SECONDS = 30;
     private const MIGRATIONS = 'db.migrations';
     private const MEDIA_COLUMNS = 'db.media_columns_json';
