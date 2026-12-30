@@ -97,6 +97,36 @@ final class InstallerTest extends TestCase
         self::assertTrue($installer->requirements()['checks']['writable']);
     }
 
+    public function testReleaseStorageConflictsBlockBothSidesOfMerge(): void
+    {
+        $this->tmp = sys_get_temp_dir() . '/hcms-storage-' . uniqid('', true);
+        $web = $this->tmp . '/public_html';
+        mkdir($web . '/storage', 0777, true);
+        mkdir($this->tmp . '/storage');
+        mkdir($web . '/src');
+        mkdir($web . '/public');
+        file_put_contents($web . '/src/bootstrap.php', 'source');
+        file_put_contents($web . '/public/index.php', 'front');
+        $installer = new Installer(new Paths($web));
+        foreach (['cache', 'logs', 'uploads'] as $name) {
+            foreach ([$web, $this->tmp] as $base) {
+                $path = $base . '/storage/' . $name;
+                file_put_contents($path, 'existing');
+                self::assertContains($path, $installer->requirements()['details']['writable']['paths']);
+                try {
+                    $installer->preparePublicLayout('public_html');
+                    self::fail('Moved files despite a storage conflict');
+                } catch (\RuntimeException $e) {
+                    self::assertStringContainsString($path, $e->getMessage());
+                }
+                self::assertSame('source', file_get_contents($web . '/src/bootstrap.php'));
+                self::assertSame('front', file_get_contents($web . '/public/index.php'));
+                self::assertSame('existing', file_get_contents($path));
+                unlink($path);
+            }
+        }
+    }
+
     public function testFlattenWhenInstalledInsidePublicHtml(): void
     {
         $base = sys_get_temp_dir() . '/hcms-flat-' . uniqid('', true);

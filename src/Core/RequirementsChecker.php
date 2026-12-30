@@ -58,17 +58,19 @@ final class RequirementsChecker
     }
 
     /** @return array<string, mixed> */
-    public static function check(string $root): array
+    public static function check(string $root, ?string $projectRoot = null): array
     {
         $directories = [$root];
-        if (self::isWebRoot(basename($root))) {
-            $directories[] = \dirname($root);
+        // Status can only infer the destination. The layout step knows the
+        // actual project root, including custom document-root names.
+        if ($projectRoot !== null || self::isWebRoot(basename($root))) {
+            $directories[] = $projectRoot ?? \dirname($root);
         }
-        // The installer merges storage into the parent on shared hosting. Both
-        // locations must accept files, including the uploads protection rules.
+        // scripts/release.sh ships a .gitkeep in each of these directories.
+        // A merge may need to replace those files on either side of the move.
         $roots = $directories;
         foreach ($roots as $base) {
-            foreach (['/storage', '/storage/uploads'] as $suffix) {
+            foreach (['/storage', '/storage/cache', '/storage/logs', '/storage/uploads'] as $suffix) {
                 $path = $base . $suffix;
                 if (@file_exists($path) || @is_link($path)) {
                     $directories[] = $path;

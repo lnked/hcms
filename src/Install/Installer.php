@@ -506,7 +506,7 @@ final class Installer
         if ($projectRoot === $webRoot || $projectRoot === '/' || $projectRoot === '.') {
             throw new RuntimeException('Cannot place project files above ' . $publicDir . ' (no parent directory)');
         }
-        $access = $this->requirements()['details']['writable'];
+        $access = RequirementsChecker::check($webRoot, $projectRoot)['details']['writable'];
         if (!$access['ok']) {
             throw new RuntimeException($access['actual'] . '. ' . $access['remediation']['hosting']);
         }
