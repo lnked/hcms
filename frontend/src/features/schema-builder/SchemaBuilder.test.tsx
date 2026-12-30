@@ -49,6 +49,40 @@ describe('SchemaBuilder', () => {
     expect(screen.queryByText('Unknown resource authorz')).not.toBeInTheDocument()
   })
 
+  it.each(['hero.0', 'hero.fields.0'])(
+    'shows and clears nested target errors for %s',
+    async (path) => {
+      const user = userEvent.setup()
+      const fields = [
+        { name: 'writer', type: 'relation', config: { relatedSlug: 'authorz' } },
+        { name: 'editor', type: 'relation', config: { relatedSlug: 'authors' } },
+      ]
+      const hero = path.includes('fields') ? { fields } : fields
+      const block = { ...emptyField('blocks'), name: 'body', config: { components: { hero } } }
+      const validation = {
+        submitted: [block],
+        errors: {
+          [`fields.0.config.components.${path}.config.relatedSlug`]: ['Unknown resource authorz'],
+        },
+      }
+      function Editor() {
+        const [schema, setSchema] = useState<SchemaField[]>([block])
+        return <SchemaBuilder schema={schema} onChange={setSchema} validation={validation} />
+      }
+      render(wrap(<Editor />))
+      const row = screen.getByText('Unknown resource authorz').closest('li')!
+      await user.click(row.querySelectorAll('button')[1]!)
+      await user.click(screen.getAllByRole('button', { name: 'Move nested field down' })[0]!)
+      expect(screen.getByDisplayValue('authors')).not.toHaveAttribute('aria-invalid')
+      const input = screen.getByDisplayValue('authorz')
+      expect(input).toHaveAttribute('aria-invalid', 'true')
+      expect(screen.getByText('Unknown resource authorz')).toBeInTheDocument()
+      await user.clear(input)
+      expect(input).not.toHaveAttribute('aria-invalid')
+      expect(screen.queryByText('Unknown resource authorz')).not.toBeInTheDocument()
+    },
+  )
+
   it('adds a field', async () => {
     const user = userEvent.setup()
     render(wrap(<Harness />))

@@ -97,6 +97,38 @@ final class FieldRelationTargetTest extends TestCase
         self::assertCount(3, $this->fields->listForResource(1));
     }
 
+    public function testBlockTargetsUseOriginalPathsAndShareTheImportPolicy(): void
+    {
+        $before = $this->fields->listForResource(1);
+        $block = [
+            'name' => 'body',
+            'type' => 'blocks',
+            'config' => ['components' => [
+                'hero' => [$this->relation('author', 'authors'), $this->relation('editor', 'editors')],
+                'card' => ['fields' => [$this->relation('parent', 'posts')]],
+            ]],
+        ];
+        $response = $this->controller->replace($this->request('PUT', [
+            'fields' => [$this->relation('owner', 'authors'), $block],
+        ]), $this->auth, 1);
+        $this->assertInvalid($response, 'fields.1.config.components.hero.1.config.relatedSlug', 'body.hero.editor');
+        $this->assertInvalid($response, 'fields.1.config.components.card.fields.0.config.relatedSlug', 'body.card.parent');
+        $create = $this->controller->create($this->request('POST', $block), $this->auth, 1);
+        $this->assertInvalid($create, 'config.components.hero.1.config.relatedSlug', 'body.hero.editor');
+        $update = $this->controller->update($this->request('PATCH', $block), $this->auth, 7);
+        $this->assertInvalid($update, 'config.components.card.fields.0.config.relatedSlug', 'body.card.parent');
+        self::assertSame($before, $this->fields->listForResource(1));
+
+        $warnings = $this->fields->importSchema(1, [$block]);
+        self::assertCount(2, $warnings);
+        self::assertStringContainsString('body.hero.editor', $warnings[0]);
+        self::assertStringContainsString('body.card.parent', $warnings[1]);
+        self::assertSame($block['config'], $this->fields->listForResource(1)[0]['config']);
+        $block['config']['components']['hero'][1]['config']['relatedSlug'] = 'authors';
+        $block['config']['components']['card']['fields'][0]['config']['relatedSlug'] = 'authors';
+        self::assertSame(200, $this->controller->replace($this->request('PUT', ['fields' => [$block]]), $this->auth, 1)->status);
+    }
+
     private function assertInvalid(Response $response, string $path, string $field): void
     {
         self::assertSame(422, $response->status);

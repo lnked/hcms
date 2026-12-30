@@ -11,7 +11,10 @@ import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { useMediaEncodeCapabilities } from '@/features/media/useMediaEncodeCapabilities'
-import { BlocksComponentsEditor } from '@/features/schema-builder/BlocksComponentsEditor'
+import {
+  BlocksComponentsEditor,
+  blockTargetErrors,
+} from '@/features/schema-builder/BlocksComponentsEditor'
 import { useFieldTypes } from '@/features/schema-builder/useFieldTypes'
 import { useSchemaFieldDrag } from '@/features/schema-builder/useSchemaFieldDrag'
 import { useI18n } from '@/i18n'
@@ -49,11 +52,11 @@ export function SchemaBuilder({ schema, onChange, validation }: SchemaBuilderPro
   const encodeCaps = useMediaEncodeCapabilities()
 
   // API paths refer to the submitted order. Rows can move or change while saving.
-  const rejected = new Map<string, { slug: unknown; messages: string[] }>()
-  validation?.submitted.forEach((field, index) => {
-    const messages = validation.errors[`fields.${index}.config.relatedSlug`]
-    if (messages) rejected.set(fieldKey(field, index), { slug: field.config.relatedSlug, messages })
-  })
+  const submitted = new Map(
+    validation?.submitted.map(
+      (field, index) => [fieldKey(field, index), { field, index }] as const,
+    ),
+  )
 
   function reorder(from: number, to: number) {
     if (from === to || from < 0 || to < 0 || from >= schema.length || to >= schema.length) return
@@ -148,10 +151,16 @@ export function SchemaBuilder({ schema, onChange, validation }: SchemaBuilderPro
       <ul ref={listRef} className={styles.list} onDragOver={onListDragOver} onDrop={onListDrop}>
         {schema.map((field, index) => {
           const key = fieldKey(field, index)
-          const error = rejected.get(key)
+          const saved = submitted.get(key)
+          const blockErrors =
+            validation && saved && field.type === 'blocks' && saved.field.type === 'blocks'
+              ? blockTargetErrors(saved.field, field, `fields.${saved.index}`, validation.errors)
+              : undefined
           const messages =
-            field.type === 'relation' && error && error.slug === field.config.relatedSlug
-              ? error.messages
+            field.type === 'relation' &&
+            saved &&
+            saved.field.config.relatedSlug === field.config.relatedSlug
+              ? validation?.errors[`fields.${saved.index}.config.relatedSlug`]
               : undefined
           const shiftY = rowShiftY(index)
           const isDragging = dragIndex === index
@@ -200,7 +209,11 @@ export function SchemaBuilder({ schema, onChange, validation }: SchemaBuilderPro
                     )}
                   </div>
                   <p className={styles.rowName}>{field.name || '—'}</p>
-                  {editingIndex !== index ? <FieldError messages={messages} /> : null}
+                  {editingIndex !== index ? (
+                    <FieldError
+                      messages={blockErrors ? [...blockErrors.values()].flat() : messages}
+                    />
+                  ) : null}
                 </div>
                 <Button
                   type="button"
@@ -358,6 +371,7 @@ export function SchemaBuilder({ schema, onChange, validation }: SchemaBuilderPro
                   {field.type === 'blocks' ? (
                     <BlocksComponentsEditor
                       field={field}
+                      targetErrors={blockErrors}
                       fieldTypes={fieldTypes.filter((ft) => ft !== 'blocks')}
                       onChange={(components) => patchConfig(index, { components })}
                     />

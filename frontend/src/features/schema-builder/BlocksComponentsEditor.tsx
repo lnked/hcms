@@ -1,5 +1,6 @@
 import { clsx } from 'clsx'
 import { ChevronDown, ChevronUp, Plus, Trash2 } from 'lucide-react'
+import { FieldError } from '@/components/FieldError'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -7,6 +8,7 @@ import { Select } from '@/components/ui/select'
 import { useI18n } from '@/i18n'
 import { slugifyIdentifier } from '@/lib/slugify'
 import styles from './BlocksComponentsEditor.module.css'
+import type { FieldErrors } from '@/lib/formErrors'
 import type { FieldTypeName, SchemaField } from '@/types/field'
 
 export type BlockNestedField = {
@@ -73,13 +75,40 @@ function readComponents(field: SchemaField): Record<string, BlockComponentDef> {
   return out
 }
 
+type TargetErrors = Map<Record<string, unknown>, string[]>
+
+// Nested rows keep their config object when reordered, and replace it on target edits.
+export function blockTargetErrors(
+  submitted: SchemaField,
+  current: SchemaField,
+  prefix: string,
+  errors: FieldErrors,
+): TargetErrors {
+  const rejected: TargetErrors = new Map()
+  const components = readComponents(current)
+  for (const [type, def] of Object.entries(readComponents(submitted))) {
+    const active = new Set(components[type]?.fields.map((row) => row.config))
+    def.fields.forEach((row, index) => {
+      if (row.type !== 'relation' || !row.config || !active.has(row.config)) return
+      const base = `${prefix}.config.components.${type}`
+      const messages =
+        errors[`${base}.fields.${index}.config.relatedSlug`] ??
+        errors[`${base}.${index}.config.relatedSlug`]
+      if (messages) rejected.set(row.config, messages)
+    })
+  }
+  return rejected
+}
+
 export function BlocksComponentsEditor({
   field,
   fieldTypes,
+  targetErrors,
   onChange,
 }: {
   field: SchemaField
   fieldTypes: FieldTypeName[]
+  targetErrors?: TargetErrors
   onChange: (components: Record<string, BlockComponentDef>) => void
 }) {
   const { t } = useI18n()
@@ -323,6 +352,7 @@ export function BlocksComponentsEditor({
                 <div className={styles.nestedConfig}>
                   <Label>{t('schema.relation.relatedSlug')}</Label>
                   <Input
+                    aria-invalid={(nf.config && targetErrors?.has(nf.config)) || undefined}
                     value={typeof nf.config?.relatedSlug === 'string' ? nf.config.relatedSlug : ''}
                     onChange={(e) =>
                       updateNested(type, ni, {
@@ -334,6 +364,7 @@ export function BlocksComponentsEditor({
                       })
                     }
                   />
+                  <FieldError messages={nf.config && targetErrors?.get(nf.config)} />
                 </div>
               ) : null}
               {nf.type === 'image' || nf.type === 'file' ? (

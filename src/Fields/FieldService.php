@@ -207,25 +207,28 @@ final class FieldService
     {
         $targets = [];
         foreach ($fields as $index => $field) {
+            $prefix = $single ? 'config' : "fields.{$index}.config";
+            $config = $field['spec']['config'];
             if ($field['type'] === 'relation') {
-                $targets[$index] = (string) $field['spec']['config']['relatedSlug'];
+                $targets[$prefix . '.relatedSlug'] = [$field['name'], (string) $config['relatedSlug']];
+            } elseif ($field['type'] === 'blocks') {
+                $targets += $this->blockRelationTargets($config['components'], $field['name'], $prefix);
             }
         }
 
-        $statuses = $this->resources->statusesBySlug(array_values($targets));
+        $statuses = $this->resources->statusesBySlug(array_column($targets, 1));
         $errors = [];
-        foreach ($targets as $index => $slug) {
+        foreach ($targets as $path => [$name, $slug]) {
             $status = $statuses[$slug] ?? null;
             if ($status === 'published') {
                 continue;
             }
-            $path = $single ? 'config.relatedSlug' : "fields.{$index}.config.relatedSlug";
             $reason = $status === null ? 'missing' : 'not published';
             $errors[$path] = [\sprintf(
                 'Related resource "%s" is %s for field "%s"',
                 $slug,
                 $reason,
-                $fields[$index]['name'],
+                $name,
             )];
         }
         $messages = array_column($errors, 0);
@@ -234,6 +237,30 @@ final class FieldService
         }
 
         return $messages;
+    }
+
+    /**
+     * Preserve the submitted path for both legacy lists and component objects.
+     *
+     * @param array<string, array<mixed>> $components
+     * @return array<string, array{string, string}>
+     */
+    private function blockRelationTargets(array $components, string $name, string $prefix): array
+    {
+        $targets = [];
+        foreach ($components as $type => $component) {
+            $path = "{$prefix}.components.{$type}" . (isset($component['fields']) ? '.fields' : '');
+            foreach ($component['fields'] ?? $component as $position => $nested) {
+                if (($nested['type'] ?? null) === 'relation') {
+                    $targets["{$path}.{$position}.config.relatedSlug"] = [
+                        "{$name}.{$type}.{$nested['name']}",
+                        (string) $nested['config']['relatedSlug'],
+                    ];
+                }
+            }
+        }
+
+        return $targets;
     }
 
     /**
