@@ -193,6 +193,7 @@ final class FieldService
         $usedNames[$name] = true;
 
         $fieldType = $this->types->get($type);
+        $field['writable'] = FieldSpec::isWritable($type, $field);
         $spec = FieldSpec::fromArray(array_merge(
             [
                 'label' => $field['label'] ?? $name,
@@ -244,7 +245,7 @@ final class FieldService
             'sortable' => (bool) ($spec['sortable'] ?? false),
             'filterable' => (bool) ($spec['filterable'] ?? false),
             'readable' => (bool) ($spec['readable'] ?? true),
-            'writable' => (bool) ($spec['writable'] ?? true),
+            'writable' => FieldSpec::isWritable((string) $row['type'], $spec),
             'config' => \is_array($spec['config'] ?? null) ? $spec['config'] : [],
             'createdAt' => $row['created_at'],
             'updatedAt' => $row['updated_at'],
