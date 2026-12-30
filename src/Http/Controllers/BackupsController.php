@@ -115,16 +115,11 @@ final class BackupsController
         } catch (RuntimeException $e) {
             return Response::error('BACKUP_NOT_FOUND', $e->getMessage(), 404);
         }
-        $body = file_get_contents($path);
-        if ($body === false) {
-            return Response::error('BACKUP_READ_FAILED', 'Cannot read backup zip', 500);
-        }
 
-        return new Response(200, $body, [
+        return Response::file($path, [
             'Content-Type' => 'application/zip',
             'Content-Disposition' => 'attachment; filename="' . $id . '.zip"',
-            'Content-Length' => (string) \strlen($body),
-        ]);
+        ]) ?? Response::error('BACKUP_READ_FAILED', 'Cannot read backup zip', 500);
     }
 
     public function getCloud(Request $request, AuthContext $auth): Response

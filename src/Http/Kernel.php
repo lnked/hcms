@@ -1091,7 +1091,7 @@ final class Kernel
             $headers['Content-Security-Policy'] = "default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline' https://unpkg.com; script-src 'self' 'unsafe-inline' https://unpkg.com; connect-src 'self'";
         }
 
-        return new Response($response->status, $response->body, $headers);
+        return $response->withHeaders($headers);
     }
 
     private function shouldRateLimit(string $path): bool
