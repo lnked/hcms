@@ -9,7 +9,9 @@ use Cms\Security\HmacSignature;
 final class WebhookDispatcher
 {
     private const TIMEOUT_SECONDS = 5;
-    private const MAX_ATTEMPTS = 3;
+    private const RETRY_DELAYS = [1 => 1, 2 => 2];
+    private const ERROR_LIMIT = 500;
+    public const DEFAULT_LIMIT = 10;
 
     /** @var callable(string, string, array<string, string>): array{status: ?int, body: string, error: ?string, durationMs: int} */
     private $httpClient;
@@ -34,26 +36,76 @@ final class WebhookDispatcher
      */
     public function dispatchAfterResponse(string $event, array $payload, ?int $resourceId = null): void
     {
-        register_shutdown_function(function () use ($event, $payload, $resourceId): void {
-            if (\function_exists('fastcgi_finish_request')) {
-                @fastcgi_finish_request();
-            }
-            $this->dispatch($event, $payload, $resourceId);
-        });
+        $this->dispatch($event, $payload, $resourceId);
     }
 
-    /**
-     * @param array<string, mixed> $payload
-     */
+    /** @param array<string, mixed> $payload */
     public function dispatch(string $event, array $payload, ?int $resourceId = null): void
     {
-        $candidates = $this->webhooks->findActiveForResource($resourceId);
-        foreach ($candidates as $webhook) {
-            if (!$this->matchesEvent($webhook, $event)) {
-                continue;
+        try {
+            $targets = [];
+            foreach ($this->webhooks->findActiveForResource($resourceId) as $webhook) {
+                if ($this->matchesEvent($webhook, $event)) {
+                    $targets[(int) $webhook['id']] = self::targetHash($webhook);
+                }
             }
-            $this->deliverWithRetries($webhook, $event, $payload);
+            if ($targets !== []) {
+                $entryId = $payload['entryId'] ?? $payload['entry']['id'] ?? null;
+                $objectKey = ($resourceId ?? $payload['resourceId'] ?? 0) . ':' . ($entryId ?? 'resource');
+                $this->webhooks->enqueue($targets, $event, $payload, $objectKey);
+            }
+        } catch (\Throwable $e) {
+            // The content mutation has already committed. Do not invite duplicate writes
+            // or expose endpoint credentials and payloads in exception messages.
+            error_log('Webhook enqueue failed: ' . $e::class);
         }
+    }
+
+    /** @param array<string, mixed> $webhook */
+    private static function targetHash(array $webhook): string
+    {
+        return hash('sha256', json_encode([
+            $webhook['url'], $webhook['resource_id'], $webhook['payload_mode'], $webhook['preset'],
+            $webhook['headers_json'], $webhook['secret'],
+        ], JSON_THROW_ON_ERROR));
+    }
+
+    public function runDue(int $limit = self::DEFAULT_LIMIT): int
+    {
+        $processed = 0;
+        while ($processed < $limit && ($job = $this->webhooks->claimDue()) !== null) {
+            $this->process($job);
+            ++$processed;
+        }
+
+        return $processed;
+    }
+
+    /** @param array<string, mixed> $job */
+    private function process(array $job): void
+    {
+        $webhook = $this->webhooks->find((int) $job['webhook_id']);
+        $event = (string) $job['event'];
+        $attempt = (int) $job['attempt'];
+        $retry = self::RETRY_DELAYS[$attempt] ?? null;
+        $result = ['status' => 'failed', 'duration_ms' => null, 'response_code' => null, 'error_message' => null];
+        if (
+            $webhook === null || $webhook['status'] !== 'active'
+            || !$this->matchesEvent($webhook, $event) || self::targetHash($webhook) !== $job['target_hash']
+        ) {
+            $result['error_message'] = 'Webhook disabled or configuration changed';
+            $retry = null;
+        } elseif ($job['interrupted']) {
+            $result['error_message'] = 'Delivery lease expired, result unknown';
+        } else {
+            $payload = json_decode((string) $job['payload'], true, flags: JSON_THROW_ON_ERROR);
+            [$body, $headers] = $this->prepare($webhook, $event, $payload, (string) $job['id'], (string) $job['event_id']);
+            if (!$this->webhooks->renewLease((int) $job['id'], (string) $job['lease_token'])) {
+                return;
+            }
+            $result = $this->send((string) $webhook['url'], $body, $headers);
+        }
+        $this->webhooks->finishAttempt($job, $result, $result['status'] === 'success' ? null : $retry);
     }
 
     /**
@@ -65,34 +117,6 @@ final class WebhookDispatcher
      */
     public function deliverOnce(array $webhook, string $event, array $payload, int $attempt = 1): array
     {
-        return $this->attemptDelivery($webhook, $event, $payload, $attempt);
-    }
-
-    /**
-     * @param array<string, mixed> $webhook
-     * @param array<string, mixed> $payload
-     */
-    private function deliverWithRetries(array $webhook, string $event, array $payload): void
-    {
-        for ($attempt = 1; $attempt <= self::MAX_ATTEMPTS; $attempt++) {
-            $backoff = $attempt - 1;
-            if ($backoff > 0) {
-                sleep($backoff);
-            }
-            $delivery = $this->attemptDelivery($webhook, $event, $payload, $attempt);
-            if (($delivery['status'] ?? '') === 'success') {
-                return;
-            }
-        }
-    }
-
-    /**
-     * @param array<string, mixed> $webhook
-     * @param array<string, mixed> $payload
-     * @return array<string, mixed>
-     */
-    private function attemptDelivery(array $webhook, string $event, array $payload, int $attempt): array
-    {
         $pending = $this->webhooks->createDelivery([
             'webhook_id' => (int) $webhook['id'],
             'event' => $event,
@@ -103,7 +127,27 @@ final class WebhookDispatcher
             'status' => 'pending',
             'error_message' => null,
         ]);
-        $deliveryId = (string) (int) $pending['id'];
+
+        [$body, $headers] = $this->prepare($webhook, $event, $payload, (string) $pending['id']);
+
+        return $this->webhooks->updateDelivery(
+            (int) $pending['id'],
+            $this->send((string) $webhook['url'], $body, $headers),
+        );
+    }
+
+    /**
+     * @param array<string, mixed> $webhook
+     * @param array<string, mixed> $payload
+     * @return array{string, array<string, string>}
+     */
+    private function prepare(
+        array $webhook,
+        string $event,
+        array $payload,
+        string $deliveryId,
+        ?string $eventId = null,
+    ): array {
         $bodyEnc = WebhookPresets::encodeBody(
             WebhookPresets::normalizePayloadMode(
                 \is_string($webhook['payload_mode'] ?? null) ? $webhook['payload_mode'] : null,
@@ -119,6 +163,9 @@ final class WebhookDispatcher
             'X-HCMS-Delivery-Id' => $deliveryId,
             'User-Agent' => 'HCMS-Webhooks/1.0',
         ];
+        if ($eventId !== null) {
+            $headers['X-HCMS-Event-Id'] = $eventId;
+        }
         $extra = $webhook['headers_json'] ?? null;
         if (\is_string($extra)) {
             $decoded = json_decode($extra, true);
@@ -133,19 +180,28 @@ final class WebhookDispatcher
             }
         }
 
-        $result = ($this->httpClient)((string) $webhook['url'], $body, $headers);
+        return [$body, $headers];
+    }
+
+    /**
+     * @param array<string, string> $headers
+     * @return array{response_code: ?int, duration_ms: int, status: string, error_message: ?string}
+     */
+    private function send(string $url, string $body, array $headers): array
+    {
+        $result = ($this->httpClient)($url, $body, $headers);
         $ok = $result['status'] !== null && $result['status'] >= 200 && $result['status'] < 300;
         $error = $ok ? null : ($result['error'] ?? ('HTTP ' . ($result['status'] ?? 'n/a')));
-        if ($error !== null && \strlen($error) > 500) {
-            $error = substr($error, 0, 497) . '...';
+        if ($error !== null && mb_strlen($error) > self::ERROR_LIMIT) {
+            $error = mb_substr($error, 0, self::ERROR_LIMIT - \strlen('...')) . '...';
         }
 
-        return $this->webhooks->updateDelivery((int) $pending['id'], [
+        return [
             'response_code' => $result['status'],
             'duration_ms' => $result['durationMs'],
             'status' => $ok ? 'success' : 'failed',
             'error_message' => $error,
-        ]);
+        ];
     }
 
     /**

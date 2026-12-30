@@ -1071,7 +1071,8 @@ export const ru: Record<MessageKey, string> = {
   'webhooks.subtitle': 'Исходящие HMAC-подписанные хуки на изменения контента.',
   'webhooks.create': 'Создать webhook',
   'webhooks.listTitle': 'Webhooks',
-  'webhooks.listHint': 'Доставка после HTTP-ответа (shutdown / FastCGI).',
+  'webhooks.listHint':
+    'Для доставки событий настройте регулярный запуск php cms webhooks:run через cron. Кнопка «Тест» сразу отправляет один запрос в обход очереди.',
   'webhooks.empty': 'Webhooks пока нет.',
   'webhooks.url': 'URL',
   'webhooks.events': 'События',

@@ -1068,7 +1068,8 @@ export const en = {
   'webhooks.subtitle': 'Outbound HMAC-signed hooks for content changes.',
   'webhooks.create': 'Create webhook',
   'webhooks.listTitle': 'Webhooks',
-  'webhooks.listHint': 'Deliveries run after the HTTP response (shutdown / FastCGI).',
+  'webhooks.listHint':
+    'Schedule php cms webhooks:run with cron to deliver queued events. Test sends one request immediately without using the queue.',
   'webhooks.empty': 'No webhooks yet.',
   'webhooks.url': 'URL',
   'webhooks.events': 'Events',

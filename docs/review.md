@@ -220,7 +220,7 @@ In-process domain bus (без внешнего брокера).
 
 | Класс | Назначение |
 |---|---|
-| `EventBus` | `listen` / `dispatch` / `dispatchAfterResponse` |
+| `EventBus` | `listen` / `listenBeforeResponse` / `dispatch` / `dispatchAfterResponse` |
 
 Контроллеры (entries, public API, publish) диспатчат сюда; Kernel регистрирует listener → `WebhookDispatcher::dispatch`.
 
@@ -228,13 +228,13 @@ In-process domain bus (без внешнего брокера).
 
 ## 13. Webhooks — `src/Webhooks/`
 
-Исходящие HMAC-хуки после ответа (через Event Bus).
+Event Bus ставит исходящие HMAC-хуки в очередь до ответа. Для отправки нужен cron `php cms webhooks:run`.
 
 | Класс | Назначение |
 |---|---|
-| `WebhookService` / `WebhookRepository` | CRUD + deliveries + presets |
+| `WebhookService` / `WebhookRepository` | CRUD + журнал и очередь доставок + presets |
 | `WebhookPresets` | vercel/netlify/cloudflare/fastly + payload modes |
-| `WebhookDispatcher` | HTTP deliver + retries |
+| `WebhookDispatcher` | постановка, обработка попыток и синхронный Test |
 
 UI: Settings → Webhooks. Дока: [`webhooks.md`](webhooks.md).
 

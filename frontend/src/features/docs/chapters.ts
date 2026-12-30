@@ -360,8 +360,8 @@ DELETE /api/{slug}/{apiSlug}/{id}`,
     sections: [
       {
         paragraphs: [
-          'Outbound HMAC-signed POSTs when content changes. Configure under Settings → Webhooks (admin / settings.write). Delivery runs after the HTTP response (shutdown / FastCGI).',
-          'Events: entry.created, entry.updated, entry.deleted, resource.published. Optional resourceId filter. Test button sends webhook.test (one attempt, no retries).',
+          'Outbound HMAC-signed POSTs when content changes. Configure under Settings → Webhooks (admin / settings.write). HCMS queues events before responding. Schedule php cms webhooks:run with cron, for example every minute. Without a worker, events remain pending.',
+          'Events: entry.created, entry.updated, entry.deleted, resource.published. Optional resourceId filter. Test sends webhook.test immediately, once, without using the queue.',
           'A write through a custom API adds apiSlug to the payload, and entry then holds only the projected fields.',
         ],
         links: [{ label: 'Settings → Webhooks', href: '/settings/webhooks' }],
@@ -369,7 +369,8 @@ DELETE /api/{slug}/{apiSlug}/{id}`,
       {
         heading: 'Delivery',
         paragraphs: [
-          'POST JSON, timeout 5s, success = 2xx, up to 3 attempts with 0s/1s/2s backoff.',
+          'POST JSON, timeout 5s, success = 2xx, up to 3 attempts. Retries become eligible after 1 and 2 seconds and run on the next worker pass.',
+          'Deduplicate queued events by X-HCMS-Event-Id. Each attempt has its own X-HCMS-Delivery-Id.',
           'Headers: X-HCMS-Event, X-HCMS-Signature (sha256=<hmac_hex>), X-HCMS-Delivery-Id, User-Agent: HCMS-Webhooks/1.0.',
           'Verify HMAC-SHA256 over the raw body with the webhook secret. Respond 2xx quickly; do heavy work async.',
         ],
@@ -380,6 +381,7 @@ DELETE /api/{slug}/{apiSlug}/{id}`,
             code: `Content-Type: application/json; charset=utf-8
 X-HCMS-Event: entry.created
 X-HCMS-Signature: sha256=<hmac_hex>
+X-HCMS-Event-Id: b84a8882749f6bba05cc097ad80526d2
 X-HCMS-Delivery-Id: 42
 User-Agent: HCMS-Webhooks/1.0`,
           },
@@ -1143,8 +1145,8 @@ DELETE /api/{slug}/{apiSlug}/{id}`,
     sections: [
       {
         paragraphs: [
-          'Исходящие HMAC-подписанные POST при изменениях контента. Настройка: Настройки → Webhooks (admin / settings.write). Доставка после HTTP-ответа (shutdown / FastCGI).',
-          'События: entry.created, entry.updated, entry.deleted, resource.published. Опциональный фильтр resourceId. Кнопка Test шлёт webhook.test (одна попытка, без ретраев).',
+          'Исходящие HMAC-подписанные POST при изменениях контента. Настройка: Настройки → Webhooks (admin / settings.write). HCMS ставит события в очередь до ответа. Настройте регулярный запуск php cms webhooks:run через cron, например каждую минуту. Без обработчика события останутся в очереди.',
+          'События: entry.created, entry.updated, entry.deleted, resource.published. Опциональный фильтр resourceId. Кнопка «Тест» сразу отправляет webhook.test один раз в обход очереди.',
           'Запись через кастомный API добавляет в payload apiSlug, а entry содержит только поля проекции.',
         ],
         links: [{ label: 'Настройки → Webhooks', href: '/settings/webhooks' }],
@@ -1152,7 +1154,8 @@ DELETE /api/{slug}/{apiSlug}/{id}`,
       {
         heading: 'Доставка',
         paragraphs: [
-          'POST JSON, timeout 5s, success = 2xx, до 3 попыток с backoff 0s/1s/2s.',
+          'POST JSON, timeout 5s, success = 2xx, до 3 попыток. Повторы выполняются при следующем запуске обработчика после паузы в 1 и 2 секунды соответственно.',
+          'Для дедупликации событий из очереди используйте X-HCMS-Event-Id. У каждой попытки свой X-HCMS-Delivery-Id.',
           'Заголовки: X-HCMS-Event, X-HCMS-Signature (sha256=<hmac_hex>), X-HCMS-Delivery-Id, User-Agent: HCMS-Webhooks/1.0.',
           'Проверяйте HMAC-SHA256 по сырому body и секрету webhook. Отвечайте 2xx быстро; тяжёлую работу — асинхронно.',
         ],
@@ -1163,6 +1166,7 @@ DELETE /api/{slug}/{apiSlug}/{id}`,
             code: `Content-Type: application/json; charset=utf-8
 X-HCMS-Event: entry.created
 X-HCMS-Signature: sha256=<hmac_hex>
+X-HCMS-Event-Id: b84a8882749f6bba05cc097ad80526d2
 X-HCMS-Delivery-Id: 42
 User-Agent: HCMS-Webhooks/1.0`,
           },
