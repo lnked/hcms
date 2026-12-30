@@ -139,4 +139,64 @@ describe('InstallPage', () => {
       expect.objectContaining({ method: 'POST', body: expect.stringContaining('"database"') }),
     )
   })
+
+  it('returns to a reserved admin path and keeps all data for correction and retry', async () => {
+    const request = setup(
+      Response.json(ready),
+      Response.json({ ok: true }),
+      Response.json(
+        {
+          error: {
+            code: 'VALIDATION_ERROR',
+            message: 'Validation failed',
+            fields: { adminBase: ['Reserved path: api'] },
+          },
+        },
+        { status: 422 },
+      ),
+      Response.json(
+        {
+          error: {
+            code: 'VALIDATION_ERROR',
+            fields: { name: ['Check admin name'], extra: ['Unsupported setting'] },
+          },
+        },
+        { status: 422 },
+      ),
+      Response.json({ ok: true, adminUrl: '/panel' }),
+    )
+    const next = () => fireEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    const submit = () => fireEvent.click(screen.getByRole('button', { name: 'Install' }))
+    await screen.findByRole('button', { name: 'Continue' })
+    next()
+    fireEvent.change(screen.getByDisplayValue('hcms'), { target: { value: 'site_db' } })
+    next()
+    fireEvent.change(await screen.findByDisplayValue('admin'), { target: { value: 'api' } })
+    next()
+    const values = ['Site owner', 'owner@example.com', 'sample-pass', 'sample-pass']
+    document.querySelectorAll('form input').forEach((input, index) => {
+      fireEvent.change(input, { target: { value: values[index] } })
+    })
+    submit()
+    expect(await screen.findByText('Reserved path: api')).toBeInTheDocument()
+    expect(screen.getByDisplayValue('api')).toHaveAttribute('aria-invalid', 'true')
+    fireEvent.change(screen.getByDisplayValue('api'), { target: { value: 'panel' } })
+    expect(screen.queryByText('Reserved path: api')).not.toBeInTheDocument()
+    next()
+    expect(screen.getByDisplayValue('Site owner')).toBeInTheDocument()
+    expect(screen.getAllByDisplayValue('sample-pass')).toHaveLength(2)
+    submit()
+    expect(await screen.findByText('Check admin name')).toBeInTheDocument()
+    expect(screen.getByText('Unsupported setting')).toBeInTheDocument()
+    expect(screen.getByDisplayValue('Site owner')).toHaveAttribute('aria-invalid', 'true')
+    fireEvent.change(screen.getByDisplayValue('Site owner'), { target: { value: 'Owner' } })
+    submit()
+    expect(await screen.findByText('Installation completed')).toBeInTheDocument()
+    expect(request).toHaveBeenLastCalledWith(
+      '/install.php?action=complete',
+      expect.objectContaining({
+        body: expect.stringMatching(/"name":"site_db".*"adminBase":"panel".*"name":"Owner"/),
+      }),
+    )
+  })
 })

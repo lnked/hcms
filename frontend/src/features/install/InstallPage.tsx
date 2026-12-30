@@ -133,6 +133,29 @@ export function InstallPage() {
     })
   }
 
+  function showValidationError(err: ApiError, source: 'database' | 'complete') {
+    const fields = normalizeFieldErrors(err.fields)
+    // The installer returns flat keys. On complete, name and password belong
+    // to the administrator, even though earlier forms have those keys too.
+    const fieldStep = (key: string) => {
+      if (source === 'database') return Object.hasOwn(db, key) ? 1 : null
+      if (Object.hasOwn(admin, key)) return 3
+      if (Object.hasOwn(app, key)) return 2
+      return Object.hasOwn(db, key) ? 1 : null
+    }
+    const entries = Object.entries(fields)
+    const target = entries.map(([key]) => fieldStep(key)).find((value) => value !== null)
+    const visible: FieldErrors = {}
+    const hidden: string[] = []
+    for (const [key, messages] of entries) {
+      if (fieldStep(key) === target) visible[key] = messages
+      else hidden.push(...messages)
+    }
+    if (target !== undefined) setStep(target)
+    setFieldErrors(visible)
+    setMessage(hidden.join(' ') || (target === undefined ? err.message : null))
+  }
+
   function validateDatabase(): boolean {
     const errors: FieldErrors = {}
     if (!db.host.trim()) errors.host = [t('install.validation.hostRequired')]
@@ -234,7 +257,7 @@ export function InstallPage() {
       }
     } catch (err) {
       if (err instanceof ApiError && Object.keys(err.fields).length > 0) {
-        setFieldErrors(normalizeFieldErrors(err.fields))
+        showValidationError(err, 'database')
       } else {
         setMessage(err instanceof Error ? err.message : t('install.connectionFailed'))
       }
@@ -263,8 +286,7 @@ export function InstallPage() {
       setDone(true)
     } catch (err) {
       if (err instanceof ApiError && Object.keys(err.fields).length > 0) {
-        setFieldErrors(normalizeFieldErrors(err.fields))
-        setMessage(null)
+        showValidationError(err, 'complete')
         return
       }
       setMessage(err instanceof Error ? err.message : t('install.failed'))
@@ -398,6 +420,7 @@ export function InstallPage() {
               onSubmit={() => {
                 if (!validateApplication()) return
                 setFieldErrors({})
+                setMessage(null)
                 setStep(3)
               }}
             >
