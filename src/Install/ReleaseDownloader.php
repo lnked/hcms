@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Cms\Install;
 
 use Cms\Core\Paths;
+use Cms\Core\RequirementsChecker;
 use RuntimeException;
 use ZipArchive;
 
@@ -63,7 +64,9 @@ final class ReleaseDownloader
 
             throw new RuntimeException('Unable to open release archive');
         }
-        $zip->extractTo($this->paths->root);
+        if (!$zip->extractTo($this->paths->root)) {
+            throw new RuntimeException('Cannot extract archive to ' . $this->paths->root);
+        }
         $zip->close();
         @unlink($tmp);
 
@@ -128,7 +131,7 @@ final class ReleaseDownloader
             $headers[] = 'Accept: application/octet-stream';
         }
 
-        if (\function_exists('curl_init')) {
+        if (RequirementsChecker::hasCurl()) {
             $ch = curl_init($url);
             if ($ch === false) {
                 return null;
@@ -141,7 +144,6 @@ final class ReleaseDownloader
             ]);
             $body = curl_exec($ch);
             $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
-            curl_close($ch);
             if (!\is_string($body) || $code >= 400) {
                 return null;
             }

@@ -7,6 +7,7 @@ namespace Cms\Media;
 use Cms\Core\Exception\ForbiddenException;
 use Cms\Core\Exception\NotFoundException;
 use Cms\Core\Paths;
+use Cms\Core\RequirementsChecker;
 use Cms\Database\Connection;
 use Cms\Fields\Types\MediaFieldConfig;
 use InvalidArgumentException;
@@ -337,6 +338,9 @@ HTACCESS;
             throw new InvalidArgumentException('File too large (max 10MB)');
         }
 
+        if (!RequirementsChecker::hasClass(\finfo::class)) {
+            throw new InvalidArgumentException('Media uploads require PHP fileinfo to verify MIME types');
+        }
         $finfo = new \finfo(FILEINFO_MIME_TYPE);
         $mime = $finfo->file($tmp) ?: 'application/octet-stream';
         $bytes = file_get_contents($tmp);
@@ -382,7 +386,7 @@ HTACCESS;
             $warning = $e->getMessage();
         }
 
-        if ($sizes === []) {
+        if ($sizes === [] || $warning !== null) {
             return [
                 'id' => $id,
                 'rotation' => $rotation,
@@ -394,7 +398,9 @@ HTACCESS;
         }
 
         // GD work grows with the number of sizes; a slow disk should not abort mid-run.
-        @set_time_limit(0);
+        if (\function_exists('set_time_limit')) {
+            @set_time_limit(0);
+        }
 
         $variants = [];
         try {
@@ -412,7 +418,7 @@ HTACCESS;
                 MediaFieldConfig::encodeFormatToMime($encodeFormat),
             );
         } catch (Throwable $e) {
-            $warning = $warning ?? $e->getMessage();
+            $warning = $e->getMessage();
         }
 
         return [
@@ -452,6 +458,13 @@ HTACCESS;
             throw new InvalidArgumentException('Cannot regenerate a variant; pass the original media id');
         }
         $this->assertRaster($row);
+        if ($sizes !== []) {
+            $outputMime = MediaFieldConfig::encodeFormatToMime($encodeFormat);
+            $this->images->assertCanRegenerate(
+                $this->absolutePath($row),
+                $outputMime ?? (string) $row['mime'],
+            );
+        }
         $this->maybeReencode($mediaId, $encodeFormat);
 
         $this->deleteChildren($mediaId);
@@ -518,7 +531,9 @@ HTACCESS;
         }
 
         // GD work grows with the number of sizes; a slow disk should not abort mid-run.
-        @set_time_limit(0);
+        if (\function_exists('set_time_limit')) {
+            @set_time_limit(0);
+        }
 
         if ($edit === null) {
             $overrides = array_intersect_key($overrides, array_flip(array_column($sizes, 'prefix')));
@@ -545,7 +560,7 @@ HTACCESS;
         }
 
         $outputMime = MediaFieldConfig::encodeFormatToMime($encodeFormat) ?? (string) $row['mime'];
-        $this->assertEncodeAvailable($outputMime);
+        $this->images->assertEncodeAvailable($outputMime);
 
         $absolute = $this->absolutePath($row);
         $baked = $this->images->bake($absolute, $edit, $outputMime);
@@ -631,7 +646,7 @@ HTACCESS;
             'png' => 'image/png',
             default => $mime,
         };
-        $this->assertEncodeAvailable($outputMime);
+        $this->images->assertEncodeAvailable($outputMime);
 
         $maxWidth = isset($opts['maxWidth']) && is_numeric($opts['maxWidth']) && (int) $opts['maxWidth'] > 0
             ? (int) $opts['maxWidth']
@@ -641,7 +656,9 @@ HTACCESS;
             : null;
         $applyToVariants = !\array_key_exists('applyToVariants', $opts) || (bool) $opts['applyToVariants'];
 
-        @set_time_limit(0);
+        if (\function_exists('set_time_limit')) {
+            @set_time_limit(0);
+        }
 
         $beforeSize = (int) $row['size'];
         $beforeMime = $mime;
@@ -862,7 +879,7 @@ HTACCESS;
 
         $width = null;
         $height = null;
-        if (str_starts_with($mime, 'image/')) {
+        if (str_starts_with($mime, 'image/') && \function_exists('getimagesize')) {
             $info = @getimagesize($absolute);
             if (\is_array($info)) {
                 $width = $info[0];
@@ -1017,21 +1034,11 @@ HTACCESS;
     public static function encodeCapabilities(): array
     {
         return [
-            'webp' => \function_exists('imagewebp'),
-            'avif' => \function_exists('imageavif'),
-            'jpeg' => \function_exists('imagejpeg'),
-            'png' => \function_exists('imagepng'),
+            'webp' => RequirementsChecker::supportsImageFormat('webp'),
+            'avif' => RequirementsChecker::supportsImageFormat('avif'),
+            'jpeg' => RequirementsChecker::supportsImageFormat('jpeg'),
+            'png' => RequirementsChecker::supportsImageFormat('png'),
         ];
-    }
-
-    private function assertEncodeAvailable(string $outputMime): void
-    {
-        if ($outputMime === 'image/webp' && !\function_exists('imagewebp')) {
-            throw new InvalidArgumentException('WebP encoding is not available on this server');
-        }
-        if ($outputMime === 'image/avif' && !\function_exists('imageavif')) {
-            throw new InvalidArgumentException('AVIF encoding is not available on this server (need GD with libavif)');
-        }
     }
 
     /**
@@ -1045,7 +1052,7 @@ HTACCESS;
         if ($outputMime === null) {
             return;
         }
-        $this->assertEncodeAvailable($outputMime);
+        $this->images->assertEncodeAvailable($outputMime);
 
         $row = $this->findRow($mediaId);
         if ($row === null) {

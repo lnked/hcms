@@ -59,12 +59,27 @@
 .checks {
   display: flex;
   flex-direction: column;
-  gap: var(--hcms-SPx1);
+  gap: var(--hcms-SPx3);
+  overflow-wrap: anywhere;
   font-size: 0.875rem;
   line-height: 1.25rem;
   list-style: none;
   margin: 0;
   padding: 0;
+}
+
+.checks summary {
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.checks code {
+  display: block;
+  margin-block-end: var(--hcms-SPx2);
+}
+
+.warning {
+  color: var(--hcms-color-warning);
 }
 
 .checkOk {
@@ -89,5 +104,6 @@
 
 .actions {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--hcms-SPx2);
 }

@@ -298,12 +298,13 @@ export async function installApi<T>(
   let response: Response
   try {
     response = await fetch(`/install.php?action=${encodeURIComponent(action)}`, {
-      method: 'POST',
+      method: action === 'status' ? 'GET' : 'POST',
+      cache: 'no-store',
       headers: {
         Accept: 'application/json',
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({ action, ...body }),
+      body: action === 'status' ? undefined : JSON.stringify({ action, ...body }),
     })
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Install request failed'
@@ -312,17 +313,14 @@ export async function installApi<T>(
   }
 
   const payload = (await response.json()) as T & {
-    error?: { code?: string; message?: string; fields?: Record<string, string[]> }
+    error?: string | { code?: string; message?: string; fields?: Record<string, string[]> }
   }
-  if (!response.ok) {
-    const message = payload.error?.message ?? 'Install request failed'
-    showError(message)
-    throw new ApiError(
-      response.status,
-      payload.error?.code ?? 'ERROR',
-      message,
-      payload.error?.fields ?? {},
-    )
+  if (!response.ok || payload.error) {
+    const error = typeof payload.error === 'string' ? { message: payload.error } : payload.error
+    const message = error?.message ?? 'Install request failed'
+    const fields = error?.fields ?? {}
+    if (Object.keys(fields).length === 0) showError(message)
+    throw new ApiError(response.status, error?.code ?? 'ERROR', message, fields)
   }
   return payload
 }

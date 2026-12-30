@@ -8,6 +8,7 @@ use Cms\Auth\Password;
 use Cms\Core\AdminBase;
 use Cms\Core\Locale;
 use Cms\Core\Paths;
+use Cms\Core\RequirementsChecker;
 use Cms\Core\Version;
 use Cms\Database\Connection;
 use Cms\Database\PendingMigrations;
@@ -78,34 +79,7 @@ final class Installer
      */
     public function requirements(): array
     {
-        $root = rtrim($this->paths->root, '/\\');
-        $rootWritable = is_writable($root);
-        $storageWritable = is_dir($this->paths->storage())
-            ? is_writable($this->paths->storage())
-            : $rootWritable;
-
-        // Unpacked into hosting docroot → non-public tree must go to the parent.
-        $parentWritable = true;
-        if (Paths::isKnownWebRootName(basename($root))) {
-            $parent = \dirname($root);
-            $parentWritable = is_dir($parent) && is_writable($parent);
-        }
-
-        $checks = [
-            'php' => version_compare(PHP_VERSION, '8.3.0', '>='),
-            'pdo_mysql' => \extension_loaded('pdo_mysql'),
-            'json' => \extension_loaded('json'),
-            'mbstring' => \extension_loaded('mbstring'),
-            'zip' => \extension_loaded('zip') || class_exists(\ZipArchive::class),
-            'http' => \function_exists('curl_init') || (bool) \ini_get('allow_url_fopen'),
-            'writable' => $rootWritable && $storageWritable && $parentWritable,
-        ];
-
-        return [
-            'ok' => !\in_array(false, $checks, true),
-            'phpVersion' => PHP_VERSION,
-            'checks' => $checks,
-        ];
+        return RequirementsChecker::check($this->paths->root);
     }
 
     /**
@@ -205,10 +179,16 @@ final class Installer
         }
         $adminBase = AdminBase::fromRaw($adminBaseRaw);
 
+        $connection = Connection::connect($db);
         $paths = $this->preparePublicLayout($publicDir);
         $publicDir = $paths->publicDir;
 
-        $connection = Connection::connect($db);
+        foreach ([PendingMigrations::class, Password::class, Version::class, InstallTelemetry::class] as $class) {
+            if (!class_exists($class)) {
+                throw new RuntimeException('Incomplete installation: unable to load ' . $class . ' before migration');
+            }
+        }
+
         // Lock absent but tables may remain from a partial / cleaned install.
         $this->dropCmsTables($connection);
         $this->runMigrations($connection);
@@ -526,10 +506,9 @@ final class Installer
         if ($projectRoot === $webRoot || $projectRoot === '/' || $projectRoot === '.') {
             throw new RuntimeException('Cannot place project files above ' . $publicDir . ' (no parent directory)');
         }
-        if (!is_dir($projectRoot) || !is_writable($projectRoot)) {
-            throw new RuntimeException(
-                'Parent of ' . $publicDir . ' must be writable to store non-public CMS files',
-            );
+        $access = RequirementsChecker::check($webRoot, $projectRoot)['details']['writable'];
+        if (!$access['ok']) {
+            throw new RuntimeException($access['actual'] . '. ' . $access['remediation']['hosting']);
         }
 
         $nestedPublic = $webRoot . '/public';
@@ -560,6 +539,13 @@ final class Installer
             throw new RuntimeException(
                 'Missing index.php in ' . $publicDir . ' after layout flatten (download CMS files first)',
             );
+        }
+
+        // Both loaders still point into the old docroot. Re-register only our PSR-4
+        // loader: a second Composer bootstrap from a different path redeclares classes.
+        $loader = $projectRoot . '/src/register-loader.php';
+        if (is_file($loader)) {
+            require $loader;
         }
 
         return new Paths($projectRoot, $publicDir);

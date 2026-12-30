@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Cms\Media;
 
+use Cms\Core\RequirementsChecker;
 use InvalidArgumentException;
 use RuntimeException;
 
@@ -144,31 +145,57 @@ final class ImageProcessor
         ];
     }
 
-    /**
-     * @return \GdImage
-     */
+    /** Verify the actual input bytes before existing variants are removed. */
+    public function assertCanRegenerate(string $path, string $outputMime): void
+    {
+        $this->load($path);
+        $this->assertEncodeAvailable($outputMime);
+    }
+
+    public function assertEncodeAvailable(string $mime): void
+    {
+        $this->assertAvailable();
+        $format = $this->format($mime);
+        if (!RequirementsChecker::supportsImageFormat($format)) {
+            throw new InvalidArgumentException('GD must support both reading and writing ' . $format . ' images');
+        }
+    }
+
+    private function format(string $mime): string
+    {
+        return match (strtolower(trim(explode(';', $mime)[0]))) {
+            'image/jpeg', 'image/jpg' => 'jpeg',
+            'image/png' => 'png',
+            'image/gif' => 'gif',
+            'image/webp' => 'webp',
+            'image/avif' => 'avif',
+            default => throw new InvalidArgumentException('Unsupported GD image format'),
+        };
+    }
+
+    private function assertAvailable(): void
+    {
+        $missing = RequirementsChecker::missingGdFunction();
+        if ($missing !== null) {
+            throw new InvalidArgumentException('PHP extension gd requires ' . $missing . ' for image transforms');
+        }
+    }
+
     private function load(string $path): \GdImage
     {
-        // Without GD every call below would die with "undefined function"; say why instead.
-        if (!\extension_loaded('gd')) {
-            throw new RuntimeException('PHP extension gd is required for image transforms');
-        }
+        $this->assertAvailable();
         if (!is_file($path)) {
             throw new InvalidArgumentException('Image file not found');
         }
-        $info = @getimagesize($path);
-        if (!\is_array($info)) {
+        $mime = $this->detectMime($path);
+        if ($mime === null) {
             throw new InvalidArgumentException('Unsupported or corrupt image');
         }
-        $type = $info[2];
-        $img = match ($type) {
-            IMAGETYPE_JPEG => @imagecreatefromjpeg($path),
-            IMAGETYPE_PNG => @imagecreatefrompng($path),
-            IMAGETYPE_GIF => @imagecreatefromgif($path),
-            IMAGETYPE_WEBP => \function_exists('imagecreatefromwebp') ? @imagecreatefromwebp($path) : false,
-            IMAGETYPE_AVIF => \function_exists('imagecreatefromavif') ? @imagecreatefromavif($path) : false,
-            default => false,
-        };
+        $decoder = 'imagecreatefrom' . $this->format($mime);
+        if (!\function_exists($decoder)) {
+            throw new InvalidArgumentException('GD ' . $decoder . ' is unavailable on this server');
+        }
+        $img = @$decoder($path);
         if ($img === false) {
             throw new InvalidArgumentException('Failed to decode image (SVG and some formats cannot be transformed)');
         }
@@ -410,18 +437,14 @@ final class ImageProcessor
 
         ob_start();
         $ok = match ($mime) {
-            'image/png' => imagepng($img, null, $pngLevel),
-            'image/gif' => imagegif($img),
-            'image/webp' => \function_exists('imagewebp')
-                ? imagewebp($img, null, $webpQ)
-                : false,
-            'image/avif' => \function_exists('imageavif')
-                ? imageavif($img, null, $avifQ)
-                : false,
-            'image/jpeg', 'image/jpg' => imagejpeg($img, null, $jpegQ),
+            'image/png' => \function_exists('imagepng') && imagepng($img, null, $pngLevel),
+            'image/gif' => \function_exists('imagegif') && imagegif($img),
+            'image/webp' => \function_exists('imagewebp') && imagewebp($img, null, $webpQ),
+            'image/avif' => \function_exists('imageavif') && imageavif($img, null, $avifQ),
+            'image/jpeg', 'image/jpg' => \function_exists('imagejpeg') && imagejpeg($img, null, $jpegQ),
             default => false,
         };
-        if ($ok === false) {
+        if ($ok === false && RequirementsChecker::supportsImageFormat('jpeg')) {
             $ok = imagejpeg($img, null, $jpegQ);
             $mime = 'image/jpeg';
         }

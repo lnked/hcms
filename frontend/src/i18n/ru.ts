@@ -248,6 +248,8 @@ export const ru: Record<MessageKey, string> = {
   'install.step.database': 'База данных',
   'install.step.application': 'Приложение',
   'install.step.administrator': 'Администратор',
+  'install.checkAgain': 'Проверить снова',
+  'install.commands': 'Команды для сервера',
   'install.checking': 'Проверка окружения…',
   'install.downloadContinue': 'Скачать последнюю версию / продолжить',
   'install.downloading': 'Скачивание…',

@@ -12,18 +12,8 @@ declare(strict_types=1);
  * afterwards when present, for dev tools and any future package.
  */
 
-$cmsRoot = dirname(__DIR__);
+require __DIR__ . '/register-loader.php';
 
-spl_autoload_register(static function (string $class) use ($cmsRoot): void {
-    if (!str_starts_with($class, 'Cms\\')) {
-        return;
-    }
-    $file = $cmsRoot . '/src/' . str_replace('\\', '/', substr($class, 4)) . '.php';
-    if (is_file($file)) {
-        require $file;
-    }
-}, true, true);
-
-if (is_file($cmsRoot . '/vendor/autoload.php')) {
-    require $cmsRoot . '/vendor/autoload.php';
+if (is_file(dirname(__DIR__) . '/vendor/autoload.php')) {
+    require dirname(__DIR__) . '/vendor/autoload.php';
 }
