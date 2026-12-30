@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Cms\Tests\Integration;
 
+use Cms\Audit\AuditLogger;
+use Cms\Auth\AuthContext;
 use Cms\Core\FileCache;
 use Cms\Core\MetadataCache;
 use Cms\Database\Connection;
@@ -12,6 +14,8 @@ use Cms\Database\SchemaDiff;
 use Cms\Fields\FieldRepository;
 use Cms\Fields\FieldTypeRegistry;
 use Cms\Fields\SqlTypeMapper;
+use Cms\Http\Controllers\MigrationController;
+use Cms\Http\Request;
 use Cms\Resources\ResourceRepository;
 use InvalidArgumentException;
 use PDO;
@@ -107,6 +111,29 @@ final class MigrationPreflightTest extends TestCase
         $this->assertRejected('drop_m2m_join res_news_tags');
     }
 
+    public function testNumericSuffixCannotBelongToShorterSlug(): void
+    {
+        $this->db->execRaw("UPDATE cms_content_types SET slug = 'news_2024' WHERE id = 1");
+        $this->db->execRaw("INSERT INTO cms_content_types (name, slug, label, created_at, updated_at)
+                            VALUES ('news', 'news', 'News', NOW(), NOW())");
+        $this->db->execRaw('RENAME TABLE res_news TO res_news_2024, res_news_tags TO res_news_2024_tags');
+        $this->db->execRaw('INSERT INTO res_news_2024_tags VALUES (1, 2)');
+        $this->fields(['a' => 'string', 'b' => 'string']);
+
+        $controller = new MigrationController($this->service, new AuditLogger($this->db));
+        $request = new Request('POST', '/admin/api/resources/1/migrate', [], [], [], '', '127.0.0.1', '');
+        $response = $controller->apply($request, new AuthContext(['type' => 'admin'], ['id' => 1]), 1);
+        self::assertSame(422, $response->status);
+        self::assertStringContainsString('drop_m2m_join res_news_2024_tags', $response->body);
+        self::assertCount(1, $this->db->select('SELECT * FROM res_news_2024_tags'));
+
+        $this->service->applyForResource(1, ['confirmDestructive' => true]);
+        self::assertFalse($this->service->tableExists('res_news_2024_tags'));
+        $this->fields(['a' => 'string', 'b' => 'string', 'tags' => 'relation']);
+        $this->service->applyForResource(1);
+        self::assertSame([], $this->db->select('SELECT * FROM res_news_2024_tags'));
+    }
+
     public function testConfirmedMigrationPreservesOtherOwnersJoins(): void
     {
         $this->fields(['a' => 'string', 'b' => 'string', 'tags' => 'relation', 'us_tags' => 'relation']);
@@ -116,11 +143,13 @@ final class MigrationPreflightTest extends TestCase
         $this->db->execRaw("INSERT INTO cms_fields (content_type_id, name, type, sort_order, spec_json, created_at, updated_at)
                             VALUES (2, 'tags', 'relation', 0, '{\"config\":{\"cardinality\":\"manyToMany\"}}', NOW(), NOW())");
         $this->db->execRaw('CREATE TABLE res_newsx_tags LIKE res_news_tags');
+        $this->db->execRaw('CREATE TABLE res_news_2024_tags LIKE res_news_tags');
         $this->fields(['a' => 'string', 'b' => 'string']);
         $result = $this->service->applyForResource(1, ['confirmDestructive' => true]);
         self::assertSame([['op' => 'drop_m2m_join', 'table' => 'res_news_tags']], $result['operations']);
         self::assertTrue($this->service->tableExists('res_news_us_tags'));
         self::assertTrue($this->service->tableExists('res_newsx_tags'));
+        self::assertTrue($this->service->tableExists('res_news_2024_tags'));
     }
 
     /** @param array<string, string> $fields */

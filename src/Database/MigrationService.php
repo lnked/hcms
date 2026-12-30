@@ -35,7 +35,7 @@ final class MigrationService
 
     public static function manyToManyJoinTable(string $ownerSlug, string $fieldName): string
     {
-        if (!Slug::isValid($ownerSlug) || !preg_match('/^[a-z][a-z0-9_]{0,47}$/', $fieldName)) {
+        if (!Slug::isValid($ownerSlug) || !Slug::isValid($fieldName)) {
             throw new InvalidArgumentException('Invalid manyToMany join table name');
         }
 
@@ -48,8 +48,34 @@ final class MigrationService
      */
     private function planManyToManyJoins(string $slug, int $contentTypeId, array $fieldRows): array
     {
+        // A table can match multiple slugs (news.us_tags and news_us.tags).
+        // Only count owners for which the remaining field name is valid.
+        $rows = $this->db->select(
+            "SELECT c.table_name AS t, ct.id, ct.slug,
+                    MAX(c.column_name = 'left_id') AS has_left,
+                    MAX(c.column_name = 'right_id') AS has_right,
+                    MAX(c.column_name = 'id') AS has_id
+             FROM information_schema.columns c
+             JOIN cms_content_types ct ON LOCATE(CONCAT('res_', ct.slug, '_'), c.table_name) = 1
+             WHERE c.table_schema = DATABASE() AND LOCATE(:prefix, c.table_name) = 1
+             GROUP BY c.table_name, ct.id, ct.slug",
+            ['prefix' => self::tableName($slug) . '_'],
+        );
+        $existing = [];
+        $owners = [];
+        foreach ($rows as $row) {
+            $table = (string) $row['t'];
+            $existing[$table] = true;
+            if (!$row['has_left'] || !$row['has_right'] || $row['has_id']) {
+                continue;
+            }
+            $prefix = 'res_' . $row['slug'] . '_';
+            if (str_starts_with($table, $prefix) && Slug::isValid(substr($table, \strlen($prefix)))) {
+                $owners[$table][] = (int) $row['id'];
+            }
+        }
+
         $ops = [];
-        $desired = [];
         foreach ($fieldRows as $row) {
             $spec = \is_string($row['spec_json']) ? json_decode((string) $row['spec_json'], true) : $row['spec_json'];
             $config = \is_array($spec) && \is_array($spec['config'] ?? null) ? $spec['config'] : [];
@@ -58,26 +84,14 @@ final class MigrationService
             }
             $fieldName = (string) $row['name'];
             $join = self::manyToManyJoinTable($slug, $fieldName);
-            $desired[$join] = $fieldName;
-            if (!$this->tableExists($join)) {
+            unset($owners[$join]);
+            if (!isset($existing[$join])) {
                 $ops[] = ['op' => 'create_m2m_join', 'table' => $join, 'field' => $fieldName];
             }
         }
 
-        // Underscores are literal separators, not LIKE wildcards. A table name can
-        // also match another slug (news.us_tags and news_us.tags).
-        $existing = $this->db->select(
-            "SELECT t.table_name AS t FROM information_schema.tables t
-             WHERE t.table_schema = DATABASE() AND LOCATE(:prefix, t.table_name) = 1
-               AND NOT EXISTS (
-                   SELECT 1 FROM cms_content_types ct
-                   WHERE ct.id <> :id AND LOCATE(CONCAT('res_', ct.slug, '_'), t.table_name) = 1
-               )",
-            ['id' => $contentTypeId, 'prefix' => self::tableName($slug) . '_'],
-        );
-        foreach ($existing as $row) {
-            $table = (string) $row['t'];
-            if (isset($desired[$table]) || !$this->isManyToManyJoinTable($table)) {
+        foreach ($owners as $table => $ids) {
+            if ($ids !== [$contentTypeId]) {
                 continue;
             }
             $ops[] = ['op' => 'drop_m2m_join', 'table' => $table];
@@ -96,17 +110,6 @@ final class MigrationService
             KEY `idx_right_id` (`right_id`)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci';
         $this->db->execRaw($sql);
-    }
-
-    private function isManyToManyJoinTable(string $table): bool
-    {
-        $cols = $this->db->select('SHOW COLUMNS FROM ' . $this->mapper->quoteIdent($table));
-        $names = [];
-        foreach ($cols as $col) {
-            $names[(string) $col['Field']] = true;
-        }
-
-        return isset($names['left_id'], $names['right_id']) && !isset($names['id']);
     }
 
     /**
