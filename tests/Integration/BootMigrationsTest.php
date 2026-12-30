@@ -161,6 +161,76 @@ final class BootMigrationsTest extends TestCase
         self::assertNotSame($first, $this->settings->get(self::MARKER));
     }
 
+    public function testLegacyMediaMarkerDoesNotHideAFailedRepair(): void
+    {
+        $this->db->execRaw(
+            "INSERT INTO cms_content_types (name, slug, label, created_at, updated_at)
+             VALUES ('posts', 'posts', 'Posts', NOW(), NOW())",
+        );
+        $this->db->execRaw(
+            "INSERT INTO cms_fields (content_type_id, name, type, spec_json, created_at, updated_at)
+             VALUES (LAST_INSERT_ID(), 'cover', 'image', '{}', NOW(), NOW())",
+        );
+        $this->db->execRaw('CREATE TABLE res_posts (cover VARCHAR(64))');
+        $this->db->execRaw("INSERT INTO res_posts VALUES ('invalid-json')");
+        $this->settings->set('db.media_columns_json', []);
+        Kernel::boot($this->paths->root);
+        self::assertNull($this->settings->get(self::MARKER));
+        self::assertNull($this->settings->get('db.media_columns_json'));
+
+        $this->db->execRaw("UPDATE res_posts SET cover = '42'");
+        Kernel::boot($this->paths->root);
+        self::assertSame(['res_posts.cover'], $this->settings->get('db.media_columns_json'));
+        self::assertNotNull($this->settings->get(self::MARKER));
+        $this->db->execRaw('ALTER TABLE res_posts MODIFY cover VARCHAR(64)');
+        PendingMigrations::apply($this->db, $this->paths, new Settings($this->db));
+        $column = $this->db->selectOne("SHOW COLUMNS FROM res_posts LIKE 'cover'");
+        self::assertSame('json', $column['Type']);
+    }
+
+    public function testInterruptedIndexMigrationAcceptsOnlyTheExpectedDefinition(): void
+    {
+        $migration = '011_cms_rate_limits_window_index.sql';
+        $journal = array_values(array_diff($this->settings->get('db.migrations'), [$migration]));
+        $this->settings->set('db.migrations', $journal);
+        Kernel::boot($this->paths->root);
+        self::assertContains($migration, $this->settings->get('db.migrations'));
+        $this->settings->set('db.migrations', $journal);
+        $this->db->execRaw(
+            'ALTER TABLE cms_rate_limits DROP KEY idx_cms_rate_limits_window,
+             ADD KEY idx_cms_rate_limits_window (window_start, hits)',
+        );
+        try {
+            Kernel::boot($this->paths->root);
+            self::fail('An incompatible index must not complete migration 011');
+        } catch (PDOException $e) {
+            self::assertStringContainsString('Duplicate key name', $e->getMessage());
+            self::assertNotContains($migration, $this->settings->get('db.migrations'));
+            self::assertNull($this->settings->get(self::MARKER));
+        }
+    }
+
+    public function testForcedCheckInvalidatesBeforeReadingMigrationDirectory(): void
+    {
+        Kernel::boot($this->paths->root);
+        $this->db->execRaw('ALTER TABLE cms_users DROP COLUMN acl_enabled');
+        $dir = $this->paths->migrations();
+        rename($dir, $dir . '-old');
+        try {
+            PendingMigrations::apply($this->db, $this->paths, new Settings($this->db));
+            self::fail('Expected missing migrations to fail');
+        } catch (RuntimeException $e) {
+            self::assertStringContainsString('Migration files not found', $e->getMessage());
+            self::assertNull($this->settings->get(self::MARKER));
+        } finally {
+            rename($dir . '-old', $dir);
+        }
+
+        Kernel::boot($this->paths->root);
+        $this->db->select('SELECT acl_enabled FROM cms_users LIMIT 0');
+        self::assertNotNull($this->settings->get(self::MARKER));
+    }
+
     public function testInterruptedDdlIsRetriedAfterRepair(): void
     {
         Kernel::boot($this->paths->root);

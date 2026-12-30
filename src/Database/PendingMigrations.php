@@ -16,7 +16,7 @@ final class PendingMigrations
     public const CHECKED = 'db.boot_checked';
 
     // Bump when editing an existing SQL file or a repair. New file names invalidate automatically.
-    private const CHECK_REVISION = 1;
+    private const CHECK_REVISION = 2;
     private const LOCK_TIMEOUT_SECONDS = 30;
     private const MIGRATIONS = 'db.migrations';
     private const MEDIA_COLUMNS = 'db.media_columns_json';
@@ -48,6 +48,9 @@ final class PendingMigrations
         self::withLock($db, static function () use ($db, $paths, $settings, $keys, $force): void {
             // Another startup or a restore can change both the journal and security settings while we wait.
             $settings->preload($keys);
+            if ($force && $settings->get(self::CHECKED) !== null) {
+                $settings->set(self::CHECKED, null);
+            }
             $files = self::files($paths);
             $version = self::version($paths, $files);
             if (!$force && self::current($settings, $files, $version)) {
@@ -135,7 +138,7 @@ final class PendingMigrations
             }
             foreach (explode(';', $sql) as $raw) {
                 $statement = self::stripLeadingSqlComments(trim($raw));
-                if ($statement === '') {
+                if ($statement === '' || self::hasRateLimitIndex($db, $statement)) {
                     continue;
                 }
                 try {
@@ -166,6 +169,29 @@ final class PendingMigrations
         self::ensureFieldAclColumns($db);
         self::repairMediaColumns($db, $settings);
         self::backfillMediaRefs($db, $settings);
+    }
+
+    // 011 can be committed before its journal entry. Other ADD KEY statements must still fail on conflicts.
+    private static function hasRateLimitIndex(Connection $db, string $statement): bool
+    {
+        $expected = 'ALTER TABLE cms_rate_limits ADD KEY idx_cms_rate_limits_window (window_start)';
+        if (preg_replace('/\s+/', ' ', $statement) !== $expected) {
+            return false;
+        }
+
+        $rows = $db->select("SHOW INDEX FROM cms_rate_limits WHERE Key_name = 'idx_cms_rate_limits_window'");
+        if (\count($rows) !== 1) {
+            return false;
+        }
+        $index = $rows[0];
+
+        return $index['Column_name'] === 'window_start'
+            && (int) $index['Non_unique'] === 1
+            && $index['Sub_part'] === null
+            && $index['Collation'] === 'A'
+            && $index['Index_type'] === 'BTREE'
+            && ($index['Visible'] ?? 'YES') === 'YES'
+            && ($index['Ignored'] ?? 'NO') === 'NO';
     }
 
     /**
@@ -289,22 +315,12 @@ final class PendingMigrations
         return preg_match('/^\s*ALTER\s+TABLE\b.*\bADD\s+COLUMN\b/is', $statement) === 1;
     }
 
-    /**
-     * Resource tables live outside the .sql files, so their one-off repairs run here
-     * and record their own marker.
-     */
+    // Legacy markers were written even after a failed ALTER. Recheck the actual columns on every slow path.
     private static function repairMediaColumns(Connection $db, Settings $settings): void
     {
-        $marker = self::MEDIA_COLUMNS;
-        if ($settings->get($marker) !== null) {
-            return;
-        }
-
         $repair = new MediaColumnRepair($db);
         $repaired = $repair->run();
-        if (!$repair->failed()) {
-            $settings->set($marker, $repaired);
-        }
+        $settings->set(self::MEDIA_COLUMNS, $repair->failed() ? null : $repaired);
     }
 
     private static function backfillMediaRefs(Connection $db, Settings $settings): void
