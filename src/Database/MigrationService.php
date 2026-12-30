@@ -43,13 +43,10 @@ final class MigrationService
     }
 
     /**
-     * Ensure join tables exist for manyToMany fields; drop joins for removed m2m fields.
-     *
      * @param list<array<string, mixed>> $fieldRows
-     * @param array{confirmDestructive?: bool} $options
-     * @return list<array<string, mixed>>
+     * @return list<array{op: 'create_m2m_join'|'drop_m2m_join', table: string, field?: string}>
      */
-    private function syncManyToManyJoins(string $slug, array $fieldRows, array $options): array
+    private function planManyToManyJoins(string $slug, int $contentTypeId, array $fieldRows): array
     {
         $ops = [];
         $desired = [];
@@ -63,36 +60,26 @@ final class MigrationService
             $join = self::manyToManyJoinTable($slug, $fieldName);
             $desired[$join] = $fieldName;
             if (!$this->tableExists($join)) {
-                $this->createManyToManyJoinTable($join);
                 $ops[] = ['op' => 'create_m2m_join', 'table' => $join, 'field' => $fieldName];
             }
         }
 
-        $prefix = 'res_' . $slug . '_';
+        // Underscores are literal separators, not LIKE wildcards. A table name can
+        // also match another slug (news.us_tags and news_us.tags).
         $existing = $this->db->select(
-            'SELECT table_name AS t FROM information_schema.tables
-             WHERE table_schema = DATABASE() AND table_name LIKE :prefix',
-            ['prefix' => $prefix . '%'],
+            "SELECT t.table_name AS t FROM information_schema.tables t
+             WHERE t.table_schema = DATABASE() AND LOCATE(:prefix, t.table_name) = 1
+               AND NOT EXISTS (
+                   SELECT 1 FROM cms_content_types ct
+                   WHERE ct.id <> :id AND LOCATE(CONCAT('res_', ct.slug, '_'), t.table_name) = 1
+               )",
+            ['id' => $contentTypeId, 'prefix' => self::tableName($slug) . '_'],
         );
         foreach ($existing as $row) {
-            $table = (string) ($row['t'] ?? '');
-            if ($table === '' || isset($desired[$table])) {
+            $table = (string) $row['t'];
+            if (isset($desired[$table]) || !$this->isManyToManyJoinTable($table)) {
                 continue;
             }
-            // Skip the main resource table itself (res_{slug}).
-            if ($table === self::tableName($slug)) {
-                continue;
-            }
-            // Only drop tables that look like m2m joins (have left_id/right_id).
-            if (!$this->isManyToManyJoinTable($table)) {
-                continue;
-            }
-            if (empty($options['confirmDestructive'])) {
-                throw new InvalidArgumentException(
-                    'Destructive migration requires confirmDestructive=true: drop_m2m_join ' . $table,
-                );
-            }
-            $this->db->execRaw('DROP TABLE ' . $this->mapper->quoteIdent($table));
             $ops[] = ['op' => 'drop_m2m_join', 'table' => $table];
         }
 
@@ -155,18 +142,25 @@ final class MigrationService
         }
 
         $exists = $this->tableExists($table);
-        $ops = [];
+        $plan = $exists ? $this->diff->plan($this->describeTable($table), $desired) : [];
+        $joins = $this->planManyToManyJoins($slug, (int) $resource['content_type_id'], $fieldRows);
 
+        // MySQL implicitly commits DDL, including repairs to system columns.
+        if (empty($options['confirmDestructive'])) {
+            foreach ([...$plan, ...$joins] as $step) {
+                if (\in_array($step['op'], ['drop_field', 'change_type', 'drop_m2m_join'], true)) {
+                    throw new InvalidArgumentException(
+                        'Destructive migration requires confirmDestructive=true: ' . $step['op']
+                        . (isset($step['table']) ? ' ' . $step['table'] : ''),
+                    );
+                }
+            }
+        }
+
+        $ops = [];
         if (!$exists) {
             $this->createTable($table, $desired);
             $ops[] = ['op' => 'create_table', 'table' => $table];
-            $settings = \is_string($resource['settings_json'] ?? null)
-                ? json_decode((string) $resource['settings_json'], true)
-                : ($resource['settings_json'] ?? []);
-            $settings = \is_array($settings) ? $settings : [];
-            foreach ($this->ensureFeatureColumns($table, $settings) as $col) {
-                $ops[] = ['op' => 'add_system_column', 'name' => $col];
-            }
         } else {
             if ($this->ensureDeletedAtColumn($table)) {
                 $ops[] = ['op' => 'add_system_column', 'name' => 'deleted_at'];
@@ -174,27 +168,23 @@ final class MigrationService
             foreach ($this->ensureActorColumns($table) as $col) {
                 $ops[] = ['op' => 'add_system_column', 'name' => $col];
             }
-            $settings = \is_string($resource['settings_json'] ?? null)
-                ? json_decode((string) $resource['settings_json'], true)
-                : ($resource['settings_json'] ?? []);
-            $settings = \is_array($settings) ? $settings : [];
-            foreach ($this->ensureFeatureColumns($table, $settings) as $col) {
-                $ops[] = ['op' => 'add_system_column', 'name' => $col];
-            }
-            $current = $this->describeTable($table);
-            $plan = $this->diff->plan($current, $desired);
-            foreach ($plan as $step) {
-                if (($step['op'] === 'drop_field' || $step['op'] === 'change_type') && empty($options['confirmDestructive'])) {
-                    throw new InvalidArgumentException(
-                        'Destructive migration requires confirmDestructive=true: ' . $step['op'],
-                    );
-                }
-                $this->applyStep($table, $step);
-                $ops[] = $step;
-            }
         }
-
-        foreach ($this->syncManyToManyJoins($slug, $fieldRows, $options) as $joinOp) {
+        $settings = \is_string($resource['settings_json'] ?? null)
+            ? json_decode((string) $resource['settings_json'], true)
+            : ($resource['settings_json'] ?? []);
+        foreach ($this->ensureFeatureColumns($table, \is_array($settings) ? $settings : []) as $col) {
+            $ops[] = ['op' => 'add_system_column', 'name' => $col];
+        }
+        foreach ($plan as $step) {
+            $this->applyStep($table, $step);
+            $ops[] = $step;
+        }
+        foreach ($joins as $joinOp) {
+            if ($joinOp['op'] === 'create_m2m_join') {
+                $this->createManyToManyJoinTable($joinOp['table']);
+            } elseif ($joinOp['op'] === 'drop_m2m_join') {
+                $this->db->execRaw('DROP TABLE ' . $this->mapper->quoteIdent($joinOp['table']));
+            }
             $ops[] = $joinOp;
         }
 
