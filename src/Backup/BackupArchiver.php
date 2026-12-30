@@ -8,6 +8,7 @@ use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use RuntimeException;
 use SplFileInfo;
+use Throwable;
 use ZipArchive;
 
 final class BackupArchiver
@@ -18,10 +19,26 @@ final class BackupArchiver
             throw new RuntimeException('Backup directory missing: ' . $sourceDir);
         }
         $zip = new ZipArchive();
-        if ($zip->open($zipPath, ZipArchive::CREATE | ZipArchive::OVERWRITE) !== true) {
+        if ($zip->open($zipPath, ZipArchive::CREATE | ZipArchive::EXCL) !== true) {
             throw new RuntimeException('Cannot create zip: ' . $zipPath);
         }
 
+        try {
+            $this->addFiles($zip, $sourceDir);
+        } catch (Throwable $e) {
+            // ZipArchive otherwise commits the partial archive from its destructor.
+            $zip->unchangeAll();
+
+            throw $e;
+        }
+
+        if (!@$zip->close()) {
+            throw new RuntimeException('Cannot write zip: ' . $zipPath);
+        }
+    }
+
+    private function addFiles(ZipArchive $zip, string $sourceDir): void
+    {
         $sourceDir = rtrim($sourceDir, '/');
         $iterator = new RecursiveIteratorIterator(
             new RecursiveDirectoryIterator($sourceDir, RecursiveDirectoryIterator::SKIP_DOTS),
@@ -36,13 +53,16 @@ final class BackupArchiver
                 continue;
             }
             if ($file->isDir()) {
-                $zip->addEmptyDir(str_replace('\\', '/', $relative));
+                $added = $zip->addEmptyDir(str_replace('\\', '/', $relative));
             } elseif ($file->isFile()) {
-                $zip->addFile($full, str_replace('\\', '/', $relative));
+                $added = $zip->addFile($full, str_replace('\\', '/', $relative));
+            } else {
+                continue;
+            }
+            if (!$added) {
+                throw new RuntimeException('Cannot add to zip: ' . $relative);
             }
         }
-
-        $zip->close();
     }
 
     public function extractZip(string $zipPath, string $destDir): void

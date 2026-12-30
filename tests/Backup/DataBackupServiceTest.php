@@ -1,0 +1,226 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Cms\Tests\Backup;
+
+use Cms\Backup\BackupArchiver;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\TestCase;
+use RuntimeException;
+use UnexpectedValueException;
+use ZipArchive;
+
+final class DataBackupServiceTest extends TestCase
+{
+    private const FIRST = 'data-20261231T235959';
+    private const NEXT = 'data-20270101T000000';
+    private const TIMEOUT_SECONDS = 5;
+    private const SIGKILL = 9;
+    private string $root;
+    private string $backups;
+
+    protected function setUp(): void
+    {
+        $this->root = sys_get_temp_dir() . '/hcms-backup-' . bin2hex(random_bytes(8));
+        $this->backups = $this->root . '/storage/backups';
+        mkdir($this->backups, 0700, true);
+        mkdir($this->root . '/storage/uploads');
+        file_put_contents($this->root . '/storage/uploads/test.txt', 'test media');
+        touch($this->root . '/storage/installed.lock');
+        file_put_contents($this->root . '/.env', 'DB_DATABASE=isolated');
+        copy(\dirname(__DIR__, 2) . '/cms', $this->root . '/cms');
+        mkdir($this->root . '/vendor');
+        touch($this->root . '/vendor/autoload.php');
+    }
+
+    protected function tearDown(): void
+    {
+        (new BackupArchiver())->removeTree($this->root);
+    }
+
+    public function testHttpReservationSurvivesUntilShutdownFinishes(): void
+    {
+        touch($this->root . '/pause-dump');
+        [$process, $input, $output] = $this->start('http');
+        try {
+            self::assertStringStartsWith('202 ', (string) fgets($output));
+            $this->assertBusy();
+            fwrite($input, "start\n");
+            self::assertSame("dump\n", fgets($output));
+            $this->assertBusy();
+        } finally {
+            fclose($input);
+            fclose($output);
+            proc_close($process);
+        }
+        self::assertFileExists($this->root . '/storage/backup.lock');
+        self::assertCount(1, glob($this->backups . '/*.zip'));
+        $this->assertArchive(self::FIRST);
+    }
+
+    private function assertBusy(): void
+    {
+        [$code, $response] = $this->runWorker('http');
+        self::assertSame(0, $code, $response);
+        self::assertStringStartsWith('409 ', $response);
+        self::assertStringContainsString('BACKUP_BUSY', $response);
+        [$code, $response] = $this->runWorker('cli');
+        self::assertSame(1, $code, $response);
+        self::assertStringContainsString('already running', $response);
+    }
+
+    public function testTwoCreatesInOneSecondPreserveBothArchives(): void
+    {
+        $this->create();
+        $this->create();
+        $this->assertArchive(self::FIRST);
+        $this->assertArchive(self::NEXT);
+    }
+
+    public function testCrashReleasesLockAndRetrySkipsUnfinishedDirectory(): void
+    {
+        touch($this->root . '/pause-dump');
+        [$process, $input, $output] = $this->start('cli');
+        try {
+            self::assertSame("dump\n", fgets($output));
+            $this->assertBusy();
+        } finally {
+            proc_terminate($process, self::SIGKILL);
+            fclose($input);
+            fclose($output);
+            proc_close($process);
+        }
+        unlink($this->root . '/pause-dump');
+        touch($this->root . '/keep-one');
+        $partial = $this->backups . '/' . self::FIRST . '/database.sql';
+        file_put_contents($partial, 'interrupted');
+        $this->create();
+        self::assertSame('interrupted', file_get_contents($partial));
+        $this->assertArchive(self::NEXT);
+    }
+
+    public function testRetentionKeepsCurrentBackupEvenWithFutureIdAndSkipsOrphanZip(): void
+    {
+        touch($this->root . '/keep-one');
+        $orphan = $this->backups . '/' . self::FIRST . '.zip';
+        file_put_contents($orphan, 'previous archive');
+        $future = 'data-20300101T000000';
+        mkdir($this->backups . '/' . $future);
+        file_put_contents($this->backups . '/' . $future . '/manifest.json', json_encode(['id' => $future]));
+        $this->create();
+        self::assertSame('previous archive', file_get_contents($orphan));
+        self::assertDirectoryDoesNotExist($this->backups . '/' . $future);
+        $this->assertArchive(self::NEXT);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function failures(): iterable
+    {
+        yield 'SQL short write' => ['short-write'];
+        yield 'occupied zip path' => ['break-zip'];
+    }
+
+    #[DataProvider('failures')]
+    public function testWriteFailureCleansUpOnlyOwnedFilesAndAllowsRetry(string $failure): void
+    {
+        $marker = $this->root . '/' . $failure;
+        touch($marker);
+        [$code, $response] = $this->runWorker('cli');
+        self::assertSame(1, $code, $response);
+        self::assertDirectoryDoesNotExist($this->backups . '/' . self::FIRST);
+        unlink($marker);
+        $this->create();
+        $this->assertArchive($failure === 'break-zip' ? self::NEXT : self::FIRST);
+    }
+
+    public function testInterruptedTraversalDiscardsPartialZip(): void
+    {
+        $source = $this->root . '/storage/uploads';
+        $blocked = $source . '/unreadable';
+        $target = $this->root . '/partial.zip';
+        mkdir($blocked, 0000);
+        try {
+            if (is_readable($blocked)) {
+                self::markTestSkipped('Cannot simulate an unreadable directory as a privileged user');
+            }
+            (new BackupArchiver())->zipDirectory($source, $target);
+            self::fail('Traversal should have failed');
+        } catch (UnexpectedValueException) {
+            self::assertFileDoesNotExist($target);
+        } finally {
+            chmod($blocked, 0700);
+        }
+    }
+
+    public function testZipWriteFailureIsReported(): void
+    {
+        $this->expectException(RuntimeException::class);
+        @(new BackupArchiver())->zipDirectory($this->root . '/storage/uploads', $this->root . '/missing/test.zip');
+    }
+
+    public function testCannotQueueWithoutWritingStatus(): void
+    {
+        $path = $this->root . '/storage/backup-status.json';
+        mkdir($path);
+        [$code, $response] = $this->runWorker('http');
+        self::assertSame(0, $code, $response);
+        self::assertStringStartsWith('409 ', $response);
+        self::assertSame([], glob($this->backups . '/*'));
+        rmdir($path);
+        $this->create();
+    }
+
+    private function create(): void
+    {
+        [$code, $response] = $this->runWorker('cli');
+        self::assertSame(0, $code, $response);
+        self::assertStringContainsString('Backup created:', $response);
+    }
+
+    private function assertArchive(string $id): void
+    {
+        $zip = new ZipArchive();
+        self::assertTrue($zip->open($this->backups . '/' . $id . '.zip', ZipArchive::CHECKCONS));
+        self::assertStringContainsString('SET FOREIGN_KEY_CHECKS=1;', (string) $zip->getFromName('database.sql'));
+        self::assertSame('test media', $zip->getFromName('uploads/test.txt'));
+        self::assertSame($id, json_decode((string) $zip->getFromName('manifest.json'), true)['id']);
+        $zip->close();
+    }
+
+    /** @return array{int, string} */
+    private function runWorker(string $mode): array
+    {
+        [$process, $input, $output] = $this->start($mode);
+        fclose($input);
+        $response = '';
+        $write = $except = null;
+        stream_set_blocking($output, false);
+        while (!feof($output)) {
+            $read = [$output];
+            if (stream_select($read, $write, $except, self::TIMEOUT_SECONDS) !== 1) {
+                proc_terminate($process);
+                break;
+            }
+            $response .= stream_get_contents($output);
+        }
+        fclose($output);
+
+        return [proc_close($process), (string) $response];
+    }
+
+    /** @return array{resource, resource, resource} */
+    private function start(string $mode): array
+    {
+        $process = proc_open(
+            [PHP_BINARY, __DIR__ . '/backup-worker.php', $mode],
+            [['pipe', 'r'], ['pipe', 'w'], ['redirect', 1]],
+            $pipes,
+            $this->root,
+        );
+        self::assertIsResource($process);
+        stream_set_timeout($pipes[1], self::TIMEOUT_SECONDS);
+
+        return [$process, $pipes[0], $pipes[1]];
+    }
+}

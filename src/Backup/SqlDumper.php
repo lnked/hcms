@@ -27,15 +27,15 @@ final class SqlDumper
         }
 
         try {
-            fwrite($fh, "-- HCMS data backup\n");
-            fwrite($fh, 'SET NAMES utf8mb4;' . "\n");
-            fwrite($fh, "SET FOREIGN_KEY_CHECKS=0;\n\n");
+            $this->write($fh, "-- HCMS data backup\n");
+            $this->write($fh, 'SET NAMES utf8mb4;' . "\n");
+            $this->write($fh, "SET FOREIGN_KEY_CHECKS=0;\n\n");
 
             foreach ($tables as $table) {
                 $this->writeTable($fh, $table);
             }
 
-            fwrite($fh, "SET FOREIGN_KEY_CHECKS=1;\n");
+            $this->write($fh, "SET FOREIGN_KEY_CHECKS=1;\n");
         } finally {
             fclose($fh);
         }
@@ -85,8 +85,8 @@ final class SqlDumper
             throw new RuntimeException('Empty CREATE TABLE for ' . $table);
         }
 
-        fwrite($fh, 'DROP TABLE IF EXISTS `' . $table . '`;' . "\n");
-        fwrite($fh, $ddl . ";\n\n");
+        $this->write($fh, 'DROP TABLE IF EXISTS `' . $table . '`;' . "\n");
+        $this->write($fh, $ddl . ";\n\n");
 
         $pdo = $this->db->pdo();
         $stmt = $pdo->query('SELECT * FROM `' . $table . '`');
@@ -109,7 +109,7 @@ final class SqlDumper
         if ($columns !== null && $batch !== []) {
             $this->writeInsert($fh, $table, $columns, $batch);
         }
-        fwrite($fh, "\n");
+        $this->write($fh, "\n");
     }
 
     /**
@@ -131,11 +131,19 @@ final class SqlDumper
             }
             $valueGroups[] = '(' . implode(', ', $vals) . ')';
         }
-        fwrite(
+        $this->write(
             $fh,
             'INSERT INTO `' . $table . '` (' . $colSql . ') VALUES' . "\n"
             . implode(",\n", $valueGroups) . ";\n",
         );
+    }
+
+    /** @param resource $stream */
+    private function write($stream, string $data): void
+    {
+        if (fwrite($stream, $data) !== \strlen($data)) {
+            throw new RuntimeException('Cannot write SQL dump');
+        }
     }
 
     private function sqlValue(mixed $value): string

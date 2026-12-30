@@ -12,6 +12,8 @@ use Throwable;
 
 final class DataBackupService
 {
+    private const DIRECTORY_MODE = 0755;
+
     private readonly BackupArchiver $archiver;
     private readonly SqlDumper $dumper;
     private readonly SqlRestorer $restorer;
@@ -77,18 +79,66 @@ final class DataBackupService
      */
     public function create(array $pushTo = []): array
     {
-        $this->assertWritable();
-        $id = 'data-' . gmdate('Ymd\THis');
-        $dir = $this->backupsDir() . '/' . $id;
-        if (!mkdir($dir, 0755, true) && !is_dir($dir)) {
-            throw new RuntimeException('Cannot create backup directory');
+        $lock = $this->acquireCreateLock();
+        try {
+            return $this->createLocked($pushTo);
+        } finally {
+            fclose($lock);
+        }
+    }
+
+    /** @return resource */
+    private function acquireCreateLock()
+    {
+        // Never unlink this file: every contender must lock the same inode.
+        $lock = @fopen($this->paths->storage() . '/backup.lock', 'c');
+        if ($lock === false) {
+            throw new RuntimeException('Cannot open backup lock');
+        }
+        if (!flock($lock, LOCK_EX | LOCK_NB)) {
+            fclose($lock);
+
+            throw new RuntimeException('A backup job is already running');
         }
 
-        $this->writeStatus('running', 'dump', null, ['id' => $id]);
+        return $lock;
+    }
 
+    private function reserveDirectory(): string
+    {
+        $this->assertWritable();
+        // Keep legacy IDs even when several jobs finish in the same UTC second.
+        for ($timestamp = time();; ++$timestamp) {
+            $id = 'data-' . gmdate('Ymd\THis', $timestamp);
+            $dir = $this->backupsDir() . '/' . $id;
+            if (file_exists($dir . '.zip') || is_link($dir . '.zip')) {
+                continue;
+            }
+            if (@mkdir($dir, self::DIRECTORY_MODE)) {
+                return $id;
+            }
+            if (!file_exists($dir) && !is_link($dir)) {
+                throw new RuntimeException('Cannot create backup directory');
+            }
+        }
+    }
+
+    /**
+     * @param list<string> $pushTo
+     * @return array<string, mixed>
+     */
+    private function createLocked(array $pushTo): array
+    {
+        $id = null;
+        $dir = null;
+        $zipCreated = false;
+        $complete = false;
         try {
+            $id = $this->reserveDirectory();
+            $dir = $this->backupsDir() . '/' . $id;
+            $this->writeCreateStatus('running', 'dump', null, ['id' => $id]);
             $tables = $this->dumper->dumpToFile($dir . '/database.sql');
-            $this->writeStatus('running', 'media', null, ['id' => $id]);
+            $this->writeCreateStatus('running', 'media', null, ['id' => $id]);
             $mediaBytes = $this->archiver->copyTree($this->paths->media(), $dir . '/uploads');
 
             $manifest = [
@@ -102,10 +152,11 @@ final class DataBackupService
             ];
             $this->writeManifest($dir, $manifest);
 
-            $this->writeStatus('running', 'archive', null, ['id' => $id]);
+            $this->writeCreateStatus('running', 'archive', null, ['id' => $id]);
             $zipPath = $this->backupsDir() . '/' . $id . '.zip';
             $this->archiver->zipDirectory($dir, $zipPath);
 
+            $zipCreated = true;
             $pushed = [];
             $errors = [];
             foreach ($pushTo as $provider) {
@@ -113,7 +164,7 @@ final class DataBackupService
                 if (!\in_array($provider, BackupRemoteSettings::ALL_PROVIDERS, true)) {
                     continue;
                 }
-                $this->writeStatus('running', 'push:' . $provider, null, ['id' => $id]);
+                $this->writeCreateStatus('running', 'push:' . $provider, null, ['id' => $id]);
                 try {
                     $driver = $this->drivers->make($provider);
                     if (!$driver->connected()) {
@@ -132,8 +183,10 @@ final class DataBackupService
             }
             $this->writeManifest($dir, $manifest);
 
-            $this->enforceRetention();
-            $this->writeStatus('done', 'complete', null, [
+            // Once retention starts, deleting this copy could lose both generations.
+            $complete = true;
+            $this->enforceRetention($id);
+            $this->writeCreateStatus('done', 'complete', null, [
                 'id' => $id,
                 'destinations' => $pushed,
                 'pushErrors' => $errors,
@@ -147,8 +200,12 @@ final class DataBackupService
                 'mediaBytes' => $mediaBytes,
             ];
         } catch (Throwable $e) {
-            $this->archiver->removeTree($dir);
-            @unlink($this->backupsDir() . '/' . $id . '.zip');
+            if (!$complete && $dir !== null) {
+                $this->archiver->removeTree($dir);
+                if ($zipCreated) {
+                    @unlink($dir . '.zip');
+                }
+            }
             $this->writeStatus('failed', 'error', $e->getMessage(), ['id' => $id]);
 
             throw $e;
@@ -282,26 +339,23 @@ final class DataBackupService
      */
     public function enqueueCreate(array $pushTo = []): array
     {
-        $lock = $this->paths->storage() . '/backup.lock';
-        if (is_file($lock)) {
-            $pid = (int) trim((string) file_get_contents($lock));
-            if ($pid > 0 && $this->pidAlive($pid)) {
-                throw new RuntimeException('A backup job is already running');
-            }
-        }
-        file_put_contents($lock, (string) getmypid());
-        $this->writeStatus('queued', 'starting', null, ['pushTo' => $pushTo]);
+        $lock = $this->acquireCreateLock();
+        try {
+            $this->writeCreateStatus('queued', 'starting', null, ['pushTo' => $pushTo]);
+            register_shutdown_function(function () use ($pushTo, $lock): void {
+                try {
+                    $this->createLocked($pushTo);
+                } catch (Throwable) {
+                    // createLocked reports failures through the status file.
+                } finally {
+                    fclose($lock);
+                }
+            });
+        } catch (Throwable $e) {
+            fclose($lock);
 
-        $service = $this;
-        register_shutdown_function(static function () use ($service, $pushTo, $lock): void {
-            try {
-                $service->create($pushTo);
-            } catch (Throwable) {
-                // status already written
-            } finally {
-                @unlink($lock);
-            }
-        });
+            throw $e;
+        }
 
         return ['state' => 'queued', 'pushTo' => $pushTo];
     }
@@ -329,13 +383,14 @@ final class DataBackupService
         return $id;
     }
 
-    private function enforceRetention(): void
+    private function enforceRetention(string $currentId): void
     {
         $keep = $this->remoteSettings->raw()['retention'];
-        $all = [];
+        $all = [$currentId];
         foreach ($this->list() as $item) {
             $id = (string) ($item['id'] ?? '');
-            if ($id !== '') {
+            $dir = $this->backupsDir() . '/' . $id;
+            if ($id !== $currentId && !is_link($dir) && ($this->readManifest($dir)['id'] ?? null) === $id) {
                 $all[] = $id;
             }
         }
@@ -387,16 +442,24 @@ final class DataBackupService
      */
     private function writeManifest(string $dir, array $manifest): void
     {
-        file_put_contents(
-            $dir . '/manifest.json',
-            json_encode($manifest, JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT) ?: '{}',
-        );
+        $json = json_encode($manifest, JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR);
+        if (@file_put_contents($dir . '/manifest.json', $json) !== \strlen($json)) {
+            throw new RuntimeException('Cannot write backup manifest');
+        }
     }
 
     /**
      * @param array<string, mixed> $extra
      */
-    private function writeStatus(string $state, ?string $step, ?string $error, array $extra = []): void
+    private function writeCreateStatus(string $state, string $step, ?string $error, array $extra): void
+    {
+        if (!$this->writeStatus($state, $step, $error, $extra)) {
+            throw new RuntimeException('Cannot write backup status');
+        }
+    }
+
+    /** @param array<string, mixed> $extra */
+    private function writeStatus(string $state, ?string $step, ?string $error, array $extra = []): bool
     {
         $payload = array_merge([
             'state' => $state,
@@ -404,7 +467,9 @@ final class DataBackupService
             'error' => $error,
             'updatedAt' => gmdate('c'),
         ], $extra);
-        @file_put_contents($this->statusFile(), json_encode($payload, JSON_UNESCAPED_SLASHES));
+        $json = json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+
+        return $json !== false && @file_put_contents($this->statusFile(), $json) === \strlen($json);
     }
 
     private function statusFile(): string
@@ -428,14 +493,5 @@ final class DataBackupService
         }
 
         return $size;
-    }
-
-    private function pidAlive(int $pid): bool
-    {
-        if (\function_exists('posix_kill')) {
-            return @posix_kill($pid, 0);
-        }
-
-        return false;
     }
 }
