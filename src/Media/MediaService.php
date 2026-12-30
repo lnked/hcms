@@ -1170,10 +1170,16 @@ HTACCESS;
     public function warmPublicCache(int $id): void
     {
         $file = $this->absoluteFile($id);
-        if ($file === null) {
-            return;
+        if ($file !== null) {
+            $this->warmPublicCacheForFile($id, $file);
         }
+    }
 
+    /**
+     * @param array{path: string, mime: string, name: string} $file Result of absoluteFile($id).
+     */
+    public function warmPublicCacheForFile(int $id, array $file): void
+    {
         $mime = strtolower(trim(explode(';', $file['mime'])[0]));
         if (!self::isPublicCacheableMime($mime)) {
             return;

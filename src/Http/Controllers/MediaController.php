@@ -375,19 +375,14 @@ final class MediaController
             return Response::error('NOT_FOUND', 'Media not found', 404);
         }
 
-        $this->media->warmPublicCache($id);
-
-        $contents = (string) file_get_contents($file['path']);
         $mime = strtolower(trim(explode(';', $file['mime'])[0]));
         $inline = $this->isInlineSafeMime($mime);
         $filename = $this->safeDownloadName($file['name']);
 
-        return new Response(
-            200,
-            $contents,
+        $response = Response::file(
+            $file['path'],
             [
                 'Content-Type' => $mime !== '' ? $mime : 'application/octet-stream',
-                'Content-Length' => (string) \strlen($contents),
                 'Content-Disposition' => ($inline ? 'inline' : 'attachment')
                     . '; filename="' . $filename . '"'
                     . "; filename*=UTF-8''" . rawurlencode($file['name']),
@@ -395,6 +390,12 @@ final class MediaController
                 'X-Content-Type-Options' => 'nosniff',
             ],
         );
+        if ($response === null) {
+            return Response::error('MEDIA_READ_FAILED', 'Cannot read media file', 500);
+        }
+        $this->media->warmPublicCacheForFile($id, $file);
+
+        return $response;
     }
 
     private function scope(AuthContext $auth): MediaAclScope

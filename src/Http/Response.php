@@ -6,6 +6,9 @@ namespace Cms\Http;
 
 final class Response
 {
+    /** @var resource|null Shared by header variants, consumed once by send(). */
+    private mixed $stream = null;
+
     /**
      * @param array<string, string> $headers
      */
@@ -83,9 +86,35 @@ final class Response
     /**
      * @param array<string, string> $headers
      */
+    public static function file(string $path, array $headers): ?self
+    {
+        $stream = @fopen($path, 'rb');
+        if ($stream === false) {
+            return null;
+        }
+        $stat = fstat($stream);
+        if ($stat === false || ($stat['mode'] & 0170000) !== 0100000) {
+            fclose($stream);
+
+            return null;
+        }
+
+        $headers['Content-Length'] = (string) $stat['size'];
+        $response = new self(200, '', $headers);
+        $response->stream = $stream;
+
+        return $response;
+    }
+
+    /**
+     * @param array<string, string> $headers
+     */
     public function withHeaders(array $headers): self
     {
-        return new self($this->status, $this->body, $headers + $this->headers);
+        $response = new self($this->status, $this->body, $headers + $this->headers);
+        $response->stream = $this->stream;
+
+        return $response;
     }
 
     public function send(): void
@@ -94,7 +123,23 @@ final class Response
         foreach ($this->headers as $name => $value) {
             header($name . ': ' . $value);
         }
-        echo $this->body;
+        if ($this->stream === null) {
+            echo $this->body;
+        } else {
+            $previous = ignore_user_abort(true);
+            try {
+                while (!connection_aborted() && !feof($this->stream)) {
+                    $chunk = fread($this->stream, 65536);
+                    if ($chunk === false || $chunk === '') {
+                        break;
+                    }
+                    echo $chunk;
+                }
+            } finally {
+                fclose($this->stream);
+                ignore_user_abort((bool) $previous);
+            }
+        }
 
         // Let long-running shutdown work (updates) continue after the client gets the body.
         if (\function_exists('fastcgi_finish_request')) {
