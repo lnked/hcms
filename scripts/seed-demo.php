@@ -29,6 +29,8 @@ if (PHP_SAPI !== 'cli' && PHP_SAPI !== 'phpdbg') {
     exit(0);
 }
 
+const DEFAULT_ENTRY_DELAY_MS = 600;
+
 $root = dirname(__DIR__);
 loadDotEnv($root . '/.env');
 
@@ -46,6 +48,7 @@ $opts = getopt('', [
 ]);
 
 if (isset($opts['help'])) {
+    $defaultDelayMs = DEFAULT_ENTRY_DELAY_MS;
     fwrite(STDOUT, <<<TXT
 Seed demo resources for HCMS (CLI only).
 
@@ -55,7 +58,8 @@ Seed demo resources for HCMS (CLI only).
   --password=PASS    Admin password
   --min=N            Min entries per resource (default: 100)
   --max=N            Max entries per resource (default: 300)
-  --delay-ms=N       Pause between entry creates (default: 220, keeps under ~300 req/min)
+  --delay-ms=N       Pause between entry creates (default: {$defaultDelayMs} ms, 0 disables)
+                     Default limits: 120 req/min per IP, 300 req/min per admin token
   --force            Delete existing demo_* resources before seeding
   --insecure         Skip TLS certificate verification (bad/mismatched SAN)
 
@@ -69,7 +73,7 @@ $email = (string) ($opts['email'] ?? envFirst(['CMS_EMAIL']) ?: '');
 $password = (string) ($opts['password'] ?? envFirst(['CMS_PASSWORD']) ?: '');
 $minCount = max(1, (int) ($opts['min'] ?? 100));
 $maxCount = max($minCount, (int) ($opts['max'] ?? 300));
-$delayMs = max(0, (int) ($opts['delay-ms'] ?? 220));
+$delayMs = max(0, (int) ($opts['delay-ms'] ?? DEFAULT_ENTRY_DELAY_MS));
 $force = isset($opts['force']);
 $insecure = isset($opts['insecure']);
 
@@ -357,7 +361,7 @@ out('Public read enabled on all of them (/api/{slug}).');
  * } $spec
  * @return array{id: int, entryIds: list<int>}
  */
-function seedResource(DemoApiClient $client, DemoFaker $faker, array $spec, int $delayMs = 220): array
+function seedResource(DemoApiClient $client, DemoFaker $faker, array $spec, int $delayMs = DEFAULT_ENTRY_DELAY_MS): array
 {
     out('');
     out("Create resource {$spec['slug']}…");

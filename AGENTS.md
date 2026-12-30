@@ -469,7 +469,7 @@ php scripts/verify-tree.php
 | `422 VALIDATION_ERROR` на `PUT .../fields` | невалидное имя поля, дубликат, неизвестный тип, `enum` без `options`, `oneToMany` без `foreignKey` |
 | миграция падает без изменений | деструктивная операция без `confirmDestructive: true` |
 | поле есть в схеме, колонки в БД нет | не вызван `publish` / `migrate` после правки схемы |
-| `429` при массовом заполнении | rate-limit (120 req/min на IP). Уважать `Retry-After`, ставить паузы (`seed-demo.php` — 220 мс) |
+| `429` при массовом заполнении | По умолчанию 120 запросов/мин на IP и 300 на admin-токен. `seed-demo.php` выдерживает 600 мс между записями (`--delay-ms`) и повторяет запросы по `Retry-After` |
 | `403 INSTALLED` от `install.php` | `storage/installed.lock` уже есть; переустановка — только после удаления lock (снесёт `cms_*` таблицы) |
 | Bearer «не доходит» на хостинге | срезан `Authorization`; нужен `HTTP_AUTHORIZATION` rewrite в `.htaccess` web-root |
 | админка отдаёт 404 / пустоту | не выполнен `npm run build` (`public/admin/`) |
