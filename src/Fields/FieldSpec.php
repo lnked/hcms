@@ -29,6 +29,20 @@ final class FieldSpec
     }
 
     /**
+     * Inverse relations are computed, even if a legacy spec allows writes.
+     *
+     * @param array<string, mixed> $spec
+     */
+    public static function isWritable(string $type, array $spec): bool
+    {
+        if ($type === 'relation' && ($spec['config']['cardinality'] ?? null) === 'oneToMany') {
+            return false;
+        }
+
+        return (bool) ($spec['writable'] ?? true);
+    }
+
+    /**
      * @param array<string, mixed> $data
      */
     public static function fromArray(array $data): self

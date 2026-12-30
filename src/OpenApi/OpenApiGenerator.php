@@ -8,6 +8,7 @@ use Cms\Core\Config;
 use Cms\Core\MetadataCache;
 use Cms\Core\Version;
 use Cms\Fields\FieldRepository;
+use Cms\Fields\FieldSpec;
 use Cms\Fields\Types\BlocksType;
 use Cms\Integrations\IntegrationApiRepository;
 use Cms\Integrations\IntegrationApiService;
@@ -391,6 +392,13 @@ final class OpenApiGenerator
                 $cached['components'] = [];
             }
             $cached['components']['schemas'] = new \stdClass();
+        } elseif (\is_array($schemas)) {
+            // FileCache decodes both {} and [] as empty PHP arrays.
+            foreach ($schemas as $name => $schema) {
+                if (($schema['properties'] ?? null) === []) {
+                    $cached['components']['schemas'][$name]['properties'] = new \stdClass();
+                }
+            }
         }
 
         return $cached;
@@ -432,7 +440,11 @@ final class OpenApiGenerator
         $required = [];
         foreach ($fieldRows as $field) {
             $spec = $this->spec($field);
-            if (!($spec['writable'] ?? true) || ($spec['hidden'] ?? false) || ($spec['readonly'] ?? false)) {
+            if (
+                !FieldSpec::isWritable((string) $field['type'], $spec)
+                || ($spec['hidden'] ?? false)
+                || ($spec['readonly'] ?? false)
+            ) {
                 continue;
             }
             $name = (string) $field['name'];
