@@ -386,7 +386,7 @@ final class TranslationService
         }
 
         $out = [];
-        foreach ($this->translations->allRows() as $row) {
+        foreach ($this->translations->allRows($keys) as $row) {
             $key = (string) $row['translation_key'];
             if ($filter !== null && !isset($filter[$key])) {
                 continue;
