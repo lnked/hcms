@@ -68,6 +68,7 @@ switch ($target) {
             require $site . '/public_html/src/autoload.php';
             try {
                 (new Cms\Media\ImageProcessor())->optimize('unused.png', 75);
+
                 throw new RuntimeException('Image processing unexpectedly succeeded');
             } catch (InvalidArgumentException $e) {
                 verify(str_contains($e->getMessage(), 'gd'), 'Expected a GD validation error');
