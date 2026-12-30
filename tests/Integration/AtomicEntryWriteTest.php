@@ -13,6 +13,7 @@ use Cms\Resources\ResourceApiRepository;
 use Cms\Resources\ResourceRepository;
 use PDO;
 use PDOException;
+use PDOStatement;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
@@ -54,11 +55,25 @@ final class AtomicEntryWriteTest extends TestCase
         }
     }
 
-    private static function connect(): PDO
+    private static function connect(?string $mediaTable = null): PDO
     {
-        return new PDO((string) getenv('CMS_TEST_DSN'), getenv('CMS_TEST_DB_USER') ?: 'root', getenv('CMS_TEST_DB_PASS') ?: '', [
+        $pdo = new class ((string) getenv('CMS_TEST_DSN'), getenv('CMS_TEST_DB_USER') ?: 'root', getenv('CMS_TEST_DB_PASS') ?: '', [
             PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-        ]);
+        ]) extends PDO {
+            public ?string $mediaTable = null;
+
+            public function prepare(string $query, array $options = []): PDOStatement|false
+            {
+                if ($this->mediaTable !== null) {
+                    $query = str_replace('FROM cms_media ', 'FROM ' . $this->mediaTable . ' ', $query);
+                }
+
+                return parent::prepare($query, $options);
+            }
+        };
+        $pdo->mediaTable = $mediaTable;
+
+        return $pdo;
     }
 
     private static function engine(PDO $pdo, string $slug): QueryEngine
@@ -170,6 +185,35 @@ final class AtomicEntryWriteTest extends TestCase
         self::connect()->exec("UPDATE $this->table SET cover = JSON_OBJECT('id', 3)");
         $this->engine->patch($this->slug, 1, ['tags' => []]);
         self::assertSame(3, $this->pdo->query('SELECT media_id FROM cms_media_refs')->fetchColumn());
+    }
+
+    public function testRelationOnlyPatchResolvesMediaChainCreatedAfterSnapshot(): void
+    {
+        $media = $this->table . '_media';
+        $this->pdo->exec("CREATE TABLE $media (id INT PRIMARY KEY, parent_id INT, source_id INT) ENGINE=InnoDB");
+        try {
+            $reader = self::connect($media);
+            $engine = self::engine($reader, $this->slug);
+            $reader->exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+            $reader->beginTransaction();
+            self::assertSame(0, $reader->query("SELECT COUNT(*) FROM $media")->fetchColumn());
+
+            $this->pdo->beginTransaction();
+            $this->pdo->exec("INSERT INTO $media VALUES (4,NULL,NULL), (5,NULL,4), (6,5,NULL)");
+            $this->pdo->exec("UPDATE $this->table SET cover = JSON_OBJECT('id', 6)");
+            $this->pdo->commit();
+
+            $refs = new MediaRefService(new Connection($reader));
+            self::assertNull($refs->resolveLibraryRootId(6));
+            $engine->patch($this->slug, 1, ['tags' => []]);
+            self::assertSame([4], $reader->query('SELECT media_id FROM cms_media_refs')->fetchAll(PDO::FETCH_COLUMN));
+            self::assertNull($refs->resolveLibraryRootId(6));
+        } finally {
+            if (isset($reader) && $reader->inTransaction()) {
+                $reader->rollBack();
+            }
+            $this->pdo->exec("DROP TABLE $media");
+        }
     }
 
     public static function runConcurrentPatch(string $slug): void

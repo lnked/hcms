@@ -48,7 +48,8 @@ final class MediaRefService
         $rows = [];
         foreach ($mediaFields as $field) {
             foreach (MediaValue::collectIds($row[$field] ?? null) as $mediaId) {
-                $rootId = $this->resolveLibraryRootId($mediaId);
+                // The entire chain may have been uploaded after the caller's snapshot.
+                $rootId = $this->lookupLibraryRootId($mediaId, $lock);
                 if ($rootId === null) {
                     continue;
                 }
@@ -84,11 +85,16 @@ final class MediaRefService
      */
     public function resolveLibraryRootId(int $mediaId): ?int
     {
+        return $this->lookupLibraryRootId($mediaId, false);
+    }
+
+    private function lookupLibraryRootId(int $mediaId, bool $lock): ?int
+    {
         $guard = 0;
         while ($mediaId > 0 && $guard < 8) {
             ++$guard;
             $row = $this->db->selectOne(
-                'SELECT id, parent_id, source_id FROM cms_media WHERE id = :id',
+                'SELECT id, parent_id, source_id FROM cms_media WHERE id = :id' . ($lock ? ' LOCK IN SHARE MODE' : ''),
                 ['id' => $mediaId],
             );
             if ($row === null) {
