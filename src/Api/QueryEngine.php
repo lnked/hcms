@@ -1058,7 +1058,15 @@ final class QueryEngine
      */
     private function validatePayload(array $payload, array $fieldMap, bool $partial): array
     {
-        return $this->validator->validate($payload, $fieldMap, $partial);
+        $validated = $this->validator->validate($payload, $fieldMap, $partial);
+        // PDO execute(array) binds false as an empty string, which strict MySQL rejects for TINYINT.
+        foreach ($validated as $name => $value) {
+            if ($fieldMap[$name]['type'] === 'boolean' && \is_bool($value)) {
+                $validated[$name] = (int) $value;
+            }
+        }
+
+        return $validated;
     }
 
     /**
