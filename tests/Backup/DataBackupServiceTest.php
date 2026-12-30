@@ -107,6 +107,63 @@ final class DataBackupServiceTest extends TestCase
     }
 
     /** @return iterable<string, array{string}> */
+    public static function localManifestStates(): iterable
+    {
+        yield 'ZIP only' => ['missing-directory'];
+        yield 'cannot update manifest' => ['blocked'];
+        yield 'writable manifest' => ['writable'];
+    }
+
+    #[DataProvider('localManifestStates')]
+    public function testPushReportsSuccessfulUploadRegardlessOfLocalManifest(string $state): void
+    {
+        $this->create();
+        $dir = $this->backups . '/' . self::FIRST;
+        $manifest = $dir . '/manifest.json';
+        if ($state === 'missing-directory') {
+            (new BackupArchiver())->removeTree($dir);
+        } elseif ($state === 'blocked') {
+            unlink($manifest);
+            mkdir($manifest);
+        }
+
+        [$code, $response] = $this->runWorker('push');
+        self::assertSame(0, $code, $response);
+        self::assertSame(self::FIRST . ".zip\n", file_get_contents($this->root . '/uploads.log'));
+        self::assertFileEquals($dir . '.zip', $this->root . '/uploaded.zip');
+        self::assertStringStartsWith('200 ', $response);
+        self::assertSame(
+            ['data' => ['id' => self::FIRST, 'provider' => 'dropbox']],
+            json_decode(substr($response, \strlen('200 ')), true),
+        );
+        if ($state === 'missing-directory') {
+            self::assertDirectoryDoesNotExist($dir);
+        } elseif ($state === 'writable') {
+            self::assertSame(['dropbox'], json_decode((string) file_get_contents($manifest), true)['destinations']);
+        }
+    }
+
+    public function testCreateStillRequiresWritableManifest(): void
+    {
+        touch($this->root . '/pause-dump');
+        [$process, $input, $output] = $this->start('cli');
+        $dir = $this->backups . '/' . self::FIRST;
+        try {
+            self::assertSame("dump\n", fgets($output));
+            mkdir($dir . '/manifest.json');
+        } finally {
+            fclose($input);
+            $response = stream_get_contents($output);
+            fclose($output);
+            $code = proc_close($process);
+        }
+        self::assertSame(1, $code);
+        self::assertStringContainsString('Cannot write backup manifest', (string) $response);
+        self::assertDirectoryDoesNotExist($dir);
+        self::assertFileDoesNotExist($dir . '.zip');
+    }
+
+    /** @return iterable<string, array{string}> */
     public static function creationModes(): iterable
     {
         yield 'HTTP' => ['http'];

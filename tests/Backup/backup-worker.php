@@ -63,9 +63,7 @@ final class BackupTestConnection
 }
 
 $push = is_file('invalid-utf8');
-if ($push) {
-    class_alias(\Cms\Tests\Backup\FailingDriverFactory::class, RemoteDriverFactory::class);
-}
+class_alias(\Cms\Tests\Backup\BackupTestDriverFactory::class, RemoteDriverFactory::class);
 class_alias(BackupTestConnection::class, Connection::class);
 if ($argv[1] === 'cli') {
     $_SERVER['argv'] = ['cms', 'backup:create'];

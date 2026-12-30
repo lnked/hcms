@@ -223,8 +223,22 @@ final class DataBackupService
         if (!$driver->connected()) {
             throw new RuntimeException($provider . ' is not connected');
         }
-        $driver->upload($zipPath, $id . '.zip');
         $dir = $this->backupsDir() . '/' . $id;
+        $hasDirectory = is_dir($dir);
+        $driver->upload($zipPath, $id . '.zip');
+        if ($hasDirectory) {
+            try {
+                $this->recordDestination($dir, $provider);
+            } catch (RuntimeException | \JsonException) {
+                // The remote upload succeeded. Retrying would send the same archive again.
+            }
+        }
+
+        return ['id' => $id, 'provider' => $provider];
+    }
+
+    private function recordDestination(string $dir, string $provider): void
+    {
         $manifest = $this->readManifest($dir);
         $dest = $manifest['destinations'] ?? [];
         if (!\is_array($dest)) {
@@ -235,8 +249,6 @@ final class DataBackupService
         }
         $manifest['destinations'] = array_values($dest);
         $this->writeManifest($dir, $manifest);
-
-        return ['id' => $id, 'provider' => $provider];
     }
 
     /**
