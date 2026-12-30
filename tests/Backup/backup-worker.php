@@ -62,9 +62,16 @@ final class BackupTestConnection
     }
 }
 
+$push = is_file('invalid-utf8');
+if ($push) {
+    class_alias(\Cms\Tests\Backup\FailingDriverFactory::class, RemoteDriverFactory::class);
+}
 class_alias(BackupTestConnection::class, Connection::class);
 if ($argv[1] === 'cli') {
     $_SERVER['argv'] = ['cms', 'backup:create'];
+    if ($push) {
+        $_SERVER['argv'][] = '--push=dropbox';
+    }
     require getcwd() . '/cms';
 }
 
@@ -82,9 +89,15 @@ $controller = new BackupsController(
     '',
     '/admin/api',
 );
-$request = new Request('POST', '/admin/api/backups', [], [], [], '', '', '');
+$body = $push ? ['pushTo' => ['dropbox']] : ['to' => 'dropbox'];
+$request = new Request('POST', '/admin/api/backups', [], [], $body, '', '', '');
 $auth = new AuthContext(['type' => 'admin'], ['role' => 'owner']);
-$response = $controller->create($request, $auth);
+$id = 'data-' . gmdate('Ymd\THis');
+$response = match ($argv[1]) {
+    'download' => $controller->download($request, $auth, $id),
+    'push' => $controller->push($request, $auth, $id),
+    default => $controller->create($request, $auth),
+};
 echo $response->status . ' ' . $response->body . "\n";
 if ($response->status === 202) {
     fgets(STDIN);

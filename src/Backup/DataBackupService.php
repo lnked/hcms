@@ -218,14 +218,7 @@ final class DataBackupService
     public function push(string $id, string $provider): array
     {
         $id = $this->assertBackupId($id);
-        $zipPath = $this->backupsDir() . '/' . $id . '.zip';
-        if (!is_file($zipPath)) {
-            $dir = $this->backupsDir() . '/' . $id;
-            if (!is_dir($dir)) {
-                throw new RuntimeException('Backup not found: ' . $id);
-            }
-            $this->archiver->zipDirectory($dir, $zipPath);
-        }
+        $zipPath = $this->ensureZip($id);
         $driver = $this->drivers->make($provider);
         if (!$driver->connected()) {
             throw new RuntimeException($provider . ' is not connected');
@@ -304,17 +297,30 @@ final class DataBackupService
 
     public function zipPath(string $id): string
     {
-        $id = $this->assertBackupId($id);
-        $zip = $this->backupsDir() . '/' . $id . '.zip';
-        if (!is_file($zip)) {
-            $dir = $this->backupsDir() . '/' . $id;
-            if (!is_dir($dir)) {
-                throw new RuntimeException('Backup not found: ' . $id);
-            }
-            $this->archiver->zipDirectory($dir, $zip);
+        return $this->ensureZip($this->assertBackupId($id));
+    }
+
+    private function ensureZip(string $id): string
+    {
+        $dir = $this->backupsDir() . '/' . $id;
+        $zip = $dir . '.zip';
+        if (is_file($zip)) {
+            return $zip;
         }
 
-        return $zip;
+        $lock = $this->acquireCreateLock();
+        try {
+            if (!is_file($zip)) {
+                if (!is_dir($dir)) {
+                    throw new RuntimeException('Backup not found: ' . $id);
+                }
+                $this->archiver->zipDirectory($dir, $zip);
+            }
+
+            return $zip;
+        } finally {
+            fclose($lock);
+        }
     }
 
     /**
@@ -442,7 +448,10 @@ final class DataBackupService
      */
     private function writeManifest(string $dir, array $manifest): void
     {
-        $json = json_encode($manifest, JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR);
+        $json = json_encode(
+            $manifest,
+            JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT | JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR,
+        );
         if (@file_put_contents($dir . '/manifest.json', $json) !== \strlen($json)) {
             throw new RuntimeException('Cannot write backup manifest');
         }

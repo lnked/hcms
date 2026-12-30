@@ -59,6 +59,82 @@ final class DataBackupServiceTest extends TestCase
         $this->assertArchive(self::FIRST);
     }
 
+    /** @return iterable<string, array{string}> */
+    public static function zipConsumers(): iterable
+    {
+        yield 'download' => ['download'];
+        yield 'push' => ['push'];
+    }
+
+    #[DataProvider('zipConsumers')]
+    public function testOnlyCreatorCanArchiveDuringDump(string $mode): void
+    {
+        touch($this->root . '/pause-dump');
+        [$process, $input, $output] = $this->start('cli');
+        $path = $this->backups . '/' . self::FIRST;
+        try {
+            self::assertSame("dump\n", fgets($output));
+            file_put_contents($path . '/database.sql', 'incomplete');
+            [$code, $response] = $this->runWorker($mode);
+            self::assertSame(0, $code);
+            self::assertFileDoesNotExist($path . '.zip');
+            self::assertStringContainsString('already running', $response);
+        } finally {
+            fclose($input);
+            stream_get_contents($output);
+            fclose($output);
+            proc_close($process);
+        }
+        $this->assertArchive(self::FIRST);
+    }
+
+    public function testReadyZipRemainsDownloadableWhileAnotherBackupRuns(): void
+    {
+        $this->create();
+        $path = $this->backups . '/' . self::FIRST . '.zip';
+        $lock = fopen($this->root . '/storage/backup.lock', 'c');
+        try {
+            self::assertTrue(flock($lock, LOCK_EX | LOCK_NB));
+            [$code, $response] = $this->runWorker('download');
+            self::assertSame(0, $code);
+            self::assertSame('200 ' . file_get_contents($path) . "\n", $response);
+        } finally {
+            fclose($lock);
+        }
+        unlink($path);
+        $this->runWorker('download');
+        $this->assertArchive(self::FIRST);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function creationModes(): iterable
+    {
+        yield 'HTTP' => ['http'];
+        yield 'CLI' => ['cli'];
+    }
+
+    #[DataProvider('creationModes')]
+    public function testInvalidProviderResponsePreservesBackup(string $mode): void
+    {
+        touch($this->root . '/invalid-utf8');
+        [$code, $response] = $this->runWorker($mode);
+        self::assertSame(0, $code, $response);
+        if ($mode === 'http') {
+            self::assertStringStartsWith('202 ', $response);
+        } else {
+            self::assertStringContainsString('Backup created: ' . self::FIRST, $response);
+            self::assertStringContainsString('Push error (dropbox): upload failed:', $response);
+        }
+        $this->assertArchive(self::FIRST);
+        $manifest = $this->backups . '/' . self::FIRST . '/manifest.json';
+        $status = $this->root . '/storage/backup-status.json';
+        self::assertSame('done', json_decode((string) file_get_contents($status), true)['state']);
+        foreach ([$manifest, $status] as $file) {
+            $data = json_decode((string) file_get_contents($file), true);
+            self::assertSame("upload failed: \u{FFFD}", $data['pushErrors']['dropbox']);
+        }
+    }
+
     private function assertBusy(): void
     {
         [$code, $response] = $this->runWorker('http');
