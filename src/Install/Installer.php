@@ -183,6 +183,12 @@ final class Installer
         $paths = $this->preparePublicLayout($publicDir);
         $publicDir = $paths->publicDir;
 
+        foreach ([PendingMigrations::class, Password::class, Version::class, InstallTelemetry::class] as $class) {
+            if (!class_exists($class)) {
+                throw new RuntimeException('Incomplete installation: unable to load ' . $class . ' before migration');
+            }
+        }
+
         // Lock absent but tables may remain from a partial / cleaned install.
         $this->dropCmsTables($connection);
         $this->runMigrations($connection);
@@ -534,6 +540,13 @@ final class Installer
             throw new RuntimeException(
                 'Missing index.php in ' . $publicDir . ' after layout flatten (download CMS files first)',
             );
+        }
+
+        // Both loaders still point into the old docroot. Re-register only our PSR-4
+        // loader: a second Composer bootstrap from a different path redeclares classes.
+        $loader = $projectRoot . '/src/register-loader.php';
+        if (is_file($loader)) {
+            require $loader;
         }
 
         return new Paths($projectRoot, $publicDir);
