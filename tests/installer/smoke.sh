@@ -73,6 +73,11 @@ if [ "$target" = full ] || [ "$target" = local ]; then
         imagesx imagesy getimagesize ob_start ob_get_clean; do
         php -d disable_functions="$operation" tests/installer/no-gd.php "$root" png "$operation"
     done
+    if [ -f "$root/fixture.png" ]; then
+        cp tests/installer/target-codec.php "$root/"
+        start_server -d disable_functions=imagecreatefromjpeg,imagecreatefromwebp,imagecreatefromavif
+        php tests/installer/target-codec.php "$root/fixture.png" || { cat "$site/server.log"; exit 1; }
+    fi
     mkdir -p "$root/public"
     touch "$root/public/index.php"
     php tests/installer/relocation.php "$root"

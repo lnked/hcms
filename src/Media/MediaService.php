@@ -386,7 +386,7 @@ HTACCESS;
             $warning = $e->getMessage();
         }
 
-        if ($sizes === []) {
+        if ($sizes === [] || $warning !== null) {
             return [
                 'id' => $id,
                 'rotation' => $rotation,
@@ -463,7 +463,6 @@ HTACCESS;
             $this->images->assertCanRegenerate(
                 $this->absolutePath($row),
                 $outputMime ?? (string) $row['mime'],
-                $outputMime !== null,
             );
         }
         $this->maybeReencode($mediaId, $encodeFormat);

@@ -146,25 +146,24 @@ final class ImageProcessor
     }
 
     /** Verify the actual input bytes before existing variants are removed. */
-    public function assertCanRegenerate(string $path, string $outputMime, bool $convertMaster): void
+    public function assertCanRegenerate(string $path, string $outputMime): void
     {
         $this->load($path);
         $this->assertEncodeAvailable($outputMime);
-        if ($convertMaster) {
-            // Variants are decoded from the newly converted master.
-            $this->codec($outputMime, true);
-        }
     }
 
     public function assertEncodeAvailable(string $mime): void
     {
         $this->assertAvailable();
-        $this->codec($mime, false);
+        $format = $this->format($mime);
+        if (!RequirementsChecker::supportsImageFormat($format)) {
+            throw new InvalidArgumentException('GD must support both reading and writing ' . $format . ' images');
+        }
     }
 
-    private function codec(string $mime, bool $decode): callable
+    private function format(string $mime): string
     {
-        $format = match (strtolower(trim(explode(';', $mime)[0]))) {
+        return match (strtolower(trim(explode(';', $mime)[0]))) {
             'image/jpeg', 'image/jpg' => 'jpeg',
             'image/png' => 'png',
             'image/gif' => 'gif',
@@ -172,12 +171,6 @@ final class ImageProcessor
             'image/avif' => 'avif',
             default => throw new InvalidArgumentException('Unsupported GD image format'),
         };
-        $function = ($decode ? 'imagecreatefrom' : 'image') . $format;
-        if (!\function_exists($function)) {
-            throw new InvalidArgumentException('GD ' . $function . ' is unavailable on this server');
-        }
-
-        return $function;
     }
 
     private function assertAvailable(): void
@@ -198,7 +191,10 @@ final class ImageProcessor
         if ($mime === null) {
             throw new InvalidArgumentException('Unsupported or corrupt image');
         }
-        $decoder = $this->codec($mime, true);
+        $decoder = 'imagecreatefrom' . $this->format($mime);
+        if (!\function_exists($decoder)) {
+            throw new InvalidArgumentException('GD ' . $decoder . ' is unavailable on this server');
+        }
         $img = @$decoder($path);
         if ($img === false) {
             throw new InvalidArgumentException('Failed to decode image (SVG and some formats cannot be transformed)');
@@ -448,7 +444,7 @@ final class ImageProcessor
             'image/jpeg', 'image/jpg' => \function_exists('imagejpeg') && imagejpeg($img, null, $jpegQ),
             default => false,
         };
-        if ($ok === false && \function_exists('imagejpeg')) {
+        if ($ok === false && RequirementsChecker::supportsImageFormat('jpeg')) {
             $ok = imagejpeg($img, null, $jpegQ);
             $mime = 'image/jpeg';
         }
