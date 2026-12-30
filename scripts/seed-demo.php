@@ -155,12 +155,6 @@ $authors = seedResource($client, $faker, [
         field('website', 'url', 'Website', nullable: true),
         field('is_active', 'boolean', 'Active', filterable: true, sortable: true, default: true),
         field('public_id', 'uuid', 'Public ID', unique: true, filterable: true),
-        field('articles', 'relation', 'Articles', readable: true, writable: false, config: [
-            'cardinality' => 'oneToMany',
-            'relatedSlug' => 'demo_articles',
-            'labelField' => 'title',
-            'foreignKey' => 'author_id',
-        ]),
     ],
     'count' => $authorsCount,
     'entry' => static function (DemoFaker $f, int $i): array {
@@ -277,6 +271,20 @@ $articles = seedResource($client, $faker, [
         ];
     },
 ], $delayMs);
+// The inverse relation is virtual and can be added once both resources are published.
+$client->request('POST', '/admin/api/resources/' . $authors['id'] . '/fields', field(
+    'articles',
+    'relation',
+    'Articles',
+    readable: true,
+    writable: false,
+    config: [
+        'cardinality' => 'oneToMany',
+        'relatedSlug' => 'demo_articles',
+        'labelField' => 'title',
+        'foreignKey' => 'author_id',
+    ],
+));
 out("Articles ready: {$articlesCount} entries");
 
 // ─── 4. Events ──────────────────────────────────────────────────────────────
